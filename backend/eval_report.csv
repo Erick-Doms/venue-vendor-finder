@@ -1,0 +1,6 @@
+dataset,class,precision,recall,f1,support
+FiReCS test,negative,0.8617,0.8676,0.8646,1027
+FiReCS test,neutral,0.7945,0.7718,0.783,1087
+FiReCS test,positive,0.8903,0.9109,0.9005,1033
+FiReCS test,macro_avg,,,0.8494,3147
+FiReCS test,accuracy,,,0.8487,3147

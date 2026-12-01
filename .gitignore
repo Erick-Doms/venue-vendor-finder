@@ -1,0 +1,133 @@
+# ==========================================
+# MISCELLANEOUS
+# ==========================================
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+Thumbs.db
+Desktop.ini
+
+# ==========================================
+# IDE AND EDITOR FILES
+# ==========================================
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# ==========================================
+# FLUTTER / DART / PUB
+# ==========================================
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.flutter-plugins
+.pub-cache/
+.pub/
+/build/
+/coverage/
+.widget_preview/
+
+# Symbolication
+app.*.symbols
+
+# Obfuscation
+app.*.map.json
+
+# ==========================================
+# ANDROID BUILD FILES
+# ==========================================
+/android/app/debug
+/android/app/profile
+/android/app/release
+/android/.gradle/
+android/local.properties
+*.apk
+*.aab
+
+# ==========================================
+# SECURITY AND SENSITIVE CREDENTIALS
+# ==========================================
+.env
+.env.*
+!.env.example
+
+*.pem
+*.key
+*.jks
+*.keystore
+key.properties
+credentials.json
+service-account*.json
+secrets.json
+
+# ==========================================
+# PYTHON BACKEND
+# ==========================================
+venv/
+.venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+pip-wheel-metadata/
+
+# ==========================================
+# DATABASE BACKUPS AND LOCAL DATABASES
+# ==========================================
+*.sql
+*.dump
+*.backup
+*.db
+*.sqlite
+*.sqlite3
+
+# ==========================================
+# LARGE AI MODEL WEIGHTS
+# Temporarily excluded until Git LFS setup
+# ==========================================
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+checkpoint-*/
+
+# ==========================================
+# MACHINE LEARNING CACHE
+# ==========================================
+.cache/
+.ipynb_checkpoints/
+wandb/
+runs/
+
+# ==========================================
+# REDUNDANT DATASET BACKUP
+# ==========================================
+assets/reviews_backup.json
+
+# ==========================================
+# TEMPORARY FILES
+# ==========================================
+*.tmp
+*.temp
+*.bak
+*.zip
+*.rar
+*.7z
