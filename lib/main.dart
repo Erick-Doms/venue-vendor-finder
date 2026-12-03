@@ -20,6 +20,7 @@ Future<void> main() async {
 
   try {
     // Load saved server settings and user session.
+
     loggedIn = await AuthService.loadSavedToken();
 
     // ======================================================
@@ -38,20 +39,38 @@ Future<void> main() async {
           'Server unavailable. Opening welcome screen.',
         );
 
-        // Clear the old session while retaining
-        // the saved server IP address.
         await AuthService.logout();
 
         loggedIn = false;
       }
     }
 
-    // Refresh full name and user role.
+    // ======================================================
+    // VERIFY CURRENT ACCOUNT ROLE FROM BACKEND
+    // ======================================================
+
     if (loggedIn) {
-      loggedIn = await AuthService.refreshProfile();
+      final refreshed =
+          await AuthService.refreshProfile();
+
+      loggedIn =
+          refreshed &&
+          AuthService.isLoggedIn &&
+          AuthService.isProfileVerified;
+
+      // Do not restore a protected session
+      // if the current role cannot be verified.
+
+      if (!loggedIn) {
+        await AuthService.logout();
+      }
     }
   } catch (e) {
     loggedIn = false;
+
+    try {
+      await AuthService.logout();
+    } catch (_) {}
 
     debugPrint(
       'Session check failed: $e',
@@ -64,6 +83,11 @@ Future<void> main() async {
 
   debugPrint(
     'Current backend: ${AuthService.baseUrl}',
+  );
+
+  debugPrint(
+    'Current account type: '
+    '${AuthService.roleDisplayName}',
   );
 
   runApp(
@@ -99,6 +123,7 @@ class _VenueVendorAppState
     with WidgetsBindingObserver {
 
   // Existing 15-minute inactivity security.
+
   static const Duration _idleTimeout =
       Duration(minutes: 15);
 
@@ -114,6 +139,8 @@ class _VenueVendorAppState
 
   DateTime _lastActivity = DateTime.now();
 
+  bool _endingSession = false;
+
   // ========================================================
   // INITIALIZATION
   // ========================================================
@@ -125,7 +152,7 @@ class _VenueVendorAppState
     WidgetsBinding.instance.addObserver(this);
 
     AuthService.onSessionChanged =
-        _syncSessionTimer;
+        _handleSessionChanged;
 
     _resetIdleTimer();
     _syncSessionTimer();
@@ -148,6 +175,22 @@ class _VenueVendorAppState
   }
 
   // ========================================================
+  // SESSION CHANGES
+  // ========================================================
+
+  void _handleSessionChanged() {
+    if (!mounted) return;
+
+    _idleTimer?.cancel();
+    _sessionTimer?.cancel();
+
+    if (AuthService.isLoggedIn) {
+      _resetIdleTimer();
+      _syncSessionTimer();
+    }
+  }
+
+  // ========================================================
   // APPLICATION LIFECYCLE
   // ========================================================
 
@@ -156,6 +199,20 @@ class _VenueVendorAppState
     AppLifecycleState state,
   ) {
     if (state == AppLifecycleState.resumed) {
+      final token = AuthService.token;
+
+      if (token == null || token.isEmpty) {
+        return;
+      }
+
+      final expiry = AuthService.tokenExpiry;
+
+      if (expiry == null ||
+          !expiry.isAfter(DateTime.now())) {
+        _handleSessionExpired();
+        return;
+      }
+
       if (
         DateTime.now().difference(_lastActivity)
             >= _idleTimeout
@@ -179,11 +236,12 @@ class _VenueVendorAppState
     final token = AuthService.token;
     final expiry = AuthService.tokenExpiry;
 
-    if (
-      token == null ||
-      token.isEmpty ||
-      expiry == null
-    ) {
+    if (token == null || token.isEmpty) {
+      return;
+    }
+
+    if (expiry == null) {
+      _handleSessionExpired();
       return;
     }
 
@@ -206,9 +264,11 @@ class _VenueVendorAppState
   // ========================================================
 
   void _resetIdleTimer() {
+    _idleTimer?.cancel();
+
     _lastActivity = DateTime.now();
 
-    _idleTimer?.cancel();
+    if (!AuthService.isLoggedIn) return;
 
     _idleTimer = Timer(
       _idleTimeout,
@@ -243,20 +303,50 @@ class _VenueVendorAppState
   }
 
   // ========================================================
-  // HANDLE EXPIRED SESSION
+  // CENTRALIZED SESSION TERMINATION
   // ========================================================
 
-  Future<void> _handleSessionExpired() async {
+  Future<void> _endSession(
+    String message,
+  ) async {
+    if (_endingSession) return;
+
     final token = AuthService.token;
 
-    if (token == null || token.isEmpty) return;
+    if (token == null || token.isEmpty) {
+      return;
+    }
 
-    await AuthService.logout();
+    _endingSession = true;
 
     _idleTimer?.cancel();
     _sessionTimer?.cancel();
 
-    _returnToWelcome(
+    try {
+      await AuthService.logout();
+
+      if (!mounted) return;
+
+      _returnToWelcome(message);
+    } catch (e) {
+      debugPrint(
+        'Session cleanup failed: $e',
+      );
+
+      if (mounted) {
+        _returnToWelcome(message);
+      }
+    } finally {
+      _endingSession = false;
+    }
+  }
+
+  // ========================================================
+  // HANDLE EXPIRED SESSION
+  // ========================================================
+
+  Future<void> _handleSessionExpired() async {
+    await _endSession(
       'Session expired. Please log in again.',
     );
   }
@@ -266,16 +356,7 @@ class _VenueVendorAppState
   // ========================================================
 
   Future<void> _handleIdleTimeout() async {
-    final token = AuthService.token;
-
-    if (token == null || token.isEmpty) return;
-
-    await AuthService.logout();
-
-    _idleTimer?.cancel();
-    _sessionTimer?.cancel();
-
-    _returnToWelcome(
+    await _endSession(
       'Session expired due to 15 minutes '
       'of inactivity. Please log in again.',
     );
@@ -286,20 +367,41 @@ class _VenueVendorAppState
   // ========================================================
 
   Widget _initialScreen() {
+    // Guest or invalid session.
 
-    // No valid session:
-    // Display the new premium landing page.
-    if (!widget.loggedIn) {
+    if (!widget.loggedIn ||
+        !AuthService.isLoggedIn ||
+        !AuthService.isProfileVerified) {
       return const WelcomeScreen();
     }
 
-    // Valid administrator session.
+    // Administrator workspace.
+
     if (AuthService.isAdmin) {
       return const AdminPanelScreen();
     }
 
-    // Valid regular user session.
-    return const HomeScreen();
+    // Customer workspace.
+
+    if (AuthService.isCustomer) {
+      return const HomeScreen();
+    }
+
+    // Vendor owner workspace.
+
+    if (AuthService.isVendorOwner) {
+      return const HomeScreen();
+    }
+
+    // Venue owner workspace.
+
+    if (AuthService.isVenueOwner) {
+      return const HomeScreen();
+    }
+
+    // Unknown or unsupported account role.
+
+    return const WelcomeScreen();
   }
 
   // ========================================================
@@ -311,7 +413,8 @@ class _VenueVendorAppState
     return Listener(
       behavior: HitTestBehavior.translucent,
 
-      // Retain existing inactivity detection.
+      // Existing inactivity detection.
+
       onPointerDown: (_) => _resetIdleTimer(),
 
       onPointerMove: (_) => _resetIdleTimer(),
@@ -328,11 +431,8 @@ class _VenueVendorAppState
 
         title: 'Venue Vendor Finder',
 
-        // Apply the new premium global theme.
         theme: AppTheme.light(),
 
-        // Display Welcome, User or Admin screen
-        // depending on the saved session.
         home: _initialScreen(),
       ),
     );

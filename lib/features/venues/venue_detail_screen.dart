@@ -5,8 +5,9 @@ import 'package:venue_vendor_finder/core/theme/app_theme.dart';
 import 'package:venue_vendor_finder/data/models/venue.dart';
 import 'package:venue_vendor_finder/data/services/local_data_service.dart';
 import 'package:venue_vendor_finder/features/reviews/reviews_section.dart';
+import 'package:venue_vendor_finder/features/home/home_screen.dart';
 
-class VenueDetailScreen extends StatelessWidget {
+class VenueDetailScreen extends StatefulWidget {
   final Venue venue;
 
   const VenueDetailScreen({
@@ -14,28 +15,99 @@ class VenueDetailScreen extends StatelessWidget {
     required this.venue,
   });
 
+  @override
+  State<VenueDetailScreen> createState() =>
+      _VenueDetailScreenState();
+}
+
+class _VenueDetailScreenState
+    extends State<VenueDetailScreen> {
+
+  Venue get venue => widget.venue;
+
   // ==========================================================
-  // VENUE INFORMATION
+  // CONTACT INFORMATION SCROLL TARGET
   // ==========================================================
 
-  String get _phone => (venue.contactNumber ?? '').trim();
+  final GlobalKey _contactSectionKey = GlobalKey();
 
-  String get _location => '${venue.city}, ${venue.province}';
+  String get _phone =>
+      (venue.contactNumber ?? '').trim();
+
+  String get _location =>
+      '${venue.city}, ${venue.province}';
 
   String get _address {
     final address = (venue.address ?? '').trim();
-    return address.isNotEmpty ? address : _location;
+
+    return address.isNotEmpty
+        ? address
+        : _location;
   }
 
   String get _price {
     final price = venue.priceRange.trim();
-    return price.isNotEmpty ? price : 'Rates upon inquiry';
+
+    return price.isNotEmpty
+        ? price
+        : 'Rates upon inquiry';
   }
 
-  // Directory inclusion only.
-  // Does not imply formal verification or accreditation.
-  String get _status =>
-      venue.isActive ? 'Listed in Caraga' : 'Inactive Listing';
+  String get _status => venue.isActive
+      ? 'Listed in Caraga'
+      : 'Inactive Listing';
+
+  bool get _hasCoordinates =>
+      venue.latitude.isFinite &&
+      venue.longitude.isFinite &&
+      venue.latitude >= -90 &&
+      venue.latitude <= 90 &&
+      venue.longitude >= -180 &&
+      venue.longitude <= 180 &&
+      !(venue.latitude == 0 && venue.longitude == 0);
+
+  // ==========================================================
+  // AUTO SCROLL TO CONTACT INFORMATION
+  // ==========================================================
+
+  Future<void> _viewContactInformation() async {
+    FocusScope.of(context).unfocus();
+
+    final targetContext =
+        _contactSectionKey.currentContext;
+
+    if (targetContext == null) return;
+
+    await Scrollable.ensureVisible(
+      targetContext,
+      duration: const Duration(milliseconds: 650),
+      curve: Curves.easeInOutCubic,
+      alignment: 0.05,
+    );
+  }
+
+  // ==========================================================
+  // OPEN EXISTING MAP AND SELECT THIS VENUE
+  // ==========================================================
+
+  void _viewInMap() {
+    if (!_hasCoordinates) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Map location is unavailable for this venue.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    HomeScreen.openMap(
+      context,
+      venueId: venue.id,
+    );
+  }
 
   // ==========================================================
   // COPY CONTACT INFORMATION
@@ -47,7 +119,9 @@ class VenueDetailScreen extends StatelessWidget {
     String label,
   ) async {
     try {
-      await Clipboard.setData(ClipboardData(text: text));
+      await Clipboard.setData(
+        ClipboardData(text: text),
+      );
 
       if (!context.mounted) return;
 
@@ -63,30 +137,8 @@ class VenueDetailScreen extends StatelessWidget {
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Unable to copy. Please try again.'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-    }
-  }
-
-  // ==========================================================
-  // DIRECT VENUE INQUIRY
-  // NO BOOKING OR PAYMENT SYSTEM
-  // ==========================================================
-
-  void _inquireNow(BuildContext context) {
-    if (_phone.isNotEmpty) {
-      _copyToClipboard(
-        context,
-        _phone,
-        'Direct contact number',
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
           content: Text(
-            'No contact number available for this venue.',
+            'Unable to copy. Please try again.',
           ),
           behavior: SnackBarBehavior.floating,
         ),
@@ -107,11 +159,13 @@ class VenueDetailScreen extends StatelessWidget {
       return Icons.pool_outlined;
     }
 
-    if (lower.contains('garden') || lower.contains('lawn')) {
+    if (lower.contains('garden') ||
+        lower.contains('lawn')) {
       return Icons.park_outlined;
     }
 
-    if (lower.contains('hotel') || lower.contains('room')) {
+    if (lower.contains('hotel') ||
+        lower.contains('room')) {
       return Icons.hotel_outlined;
     }
 
@@ -163,10 +217,12 @@ class VenueDetailScreen extends StatelessWidget {
 
         leading: IconButton(
           tooltip: 'Back',
+
           icon: const Icon(
             Icons.arrow_back_rounded,
             color: Colors.white,
           ),
+
           onPressed: () {
             Navigator.of(context).pop();
           },
@@ -177,6 +233,7 @@ class VenueDetailScreen extends StatelessWidget {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
+
           children: [
             const Text(
               'VENUE PROFILE',
@@ -194,6 +251,7 @@ class VenueDetailScreen extends StatelessWidget {
               venue.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+
               style: const TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
@@ -206,9 +264,11 @@ class VenueDetailScreen extends StatelessWidget {
 
       body: SafeArea(
         top: false,
+
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final isWide = constraints.maxWidth >= 1000;
+            final isWide =
+                constraints.maxWidth >= 1000;
 
             return SingleChildScrollView(
               keyboardDismissBehavior:
@@ -224,11 +284,14 @@ class VenueDetailScreen extends StatelessWidget {
                   constraints: const BoxConstraints(
                     maxWidth: 1400,
                   ),
+
                   child: SizedBox(
                     width: double.infinity,
+
                     child: Column(
                       crossAxisAlignment:
                           CrossAxisAlignment.stretch,
+
                       children: [
                         _buildHeroBanner(context),
 
@@ -240,7 +303,9 @@ class VenueDetailScreen extends StatelessWidget {
 
                         const Text(
                           'Discover local. Celebrate better.',
+
                           textAlign: TextAlign.center,
+
                           style: TextStyle(
                             fontSize: 11,
                             color: AppTheme.textMuted,
@@ -262,10 +327,13 @@ class VenueDetailScreen extends StatelessWidget {
   // RESPONSIVE VENUE INFORMATION AND REVIEWS
   // ==========================================================
 
-  Widget _buildResponsiveContent(BuildContext context) {
+  Widget _buildResponsiveContent(
+    BuildContext context,
+  ) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
+
         final isWide = width >= 950;
 
         const gap = 20.0;
@@ -281,6 +349,7 @@ class VenueDetailScreen extends StatelessWidget {
         return Wrap(
           spacing: gap,
           runSpacing: gap,
+
           children: [
             SizedBox(
               key: const ValueKey('venue_information'),
@@ -289,6 +358,7 @@ class VenueDetailScreen extends StatelessWidget {
               child: Column(
                 crossAxisAlignment:
                     CrossAxisAlignment.stretch,
+
                 children: [
                   _buildKeySpecsCard(),
 
@@ -298,7 +368,15 @@ class VenueDetailScreen extends StatelessWidget {
 
                   const SizedBox(height: 16),
 
-                  _buildLocationCoordinatesCard(context),
+                  // Target of automatic scrolling.
+                  KeyedSubtree(
+                    key: _contactSectionKey,
+
+                    child:
+                        _buildLocationCoordinatesCard(
+                      context,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -319,7 +397,8 @@ class VenueDetailScreen extends StatelessWidget {
   // ==========================================================
 
   Widget _buildHeroBanner(BuildContext context) {
-    final resolvedUrl = LocalDataService.resolveImageUrl(
+    final resolvedUrl =
+        LocalDataService.resolveImageUrl(
       venue.imageUrl,
     );
 
@@ -335,16 +414,23 @@ class VenueDetailScreen extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
+
           final isWide = width >= 850;
 
-          final photoWidth = isWide ? width * 0.50 : width;
-          final infoWidth = isWide ? width - photoWidth : width;
+          final photoWidth =
+              isWide ? width * 0.50 : width;
+
+          final infoWidth =
+              isWide ? width - photoWidth : width;
 
           return Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
+            crossAxisAlignment:
+                WrapCrossAlignment.center,
+
             children: [
               SizedBox(
                 width: photoWidth,
+
                 child: _buildVenuePhoto(
                   context,
                   resolvedUrl,
@@ -353,6 +439,7 @@ class VenueDetailScreen extends StatelessWidget {
 
               SizedBox(
                 width: infoWidth,
+
                 child: _buildHeroInformation(
                   context,
                   isWide,
@@ -367,7 +454,6 @@ class VenueDetailScreen extends StatelessWidget {
 
   // ==========================================================
   // VENUE HERO INFORMATION
-  // NEUTRAL DIRECTORY LISTING STATUS
   // ==========================================================
 
   Widget _buildHeroInformation(
@@ -375,15 +461,20 @@ class VenueDetailScreen extends StatelessWidget {
     bool isWide,
   ) {
     return Padding(
-      padding: EdgeInsets.all(isWide ? 30 : 20),
+      padding: EdgeInsets.all(
+        isWide ? 30 : 20,
+      ),
 
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment:
+            CrossAxisAlignment.start,
+
         mainAxisSize: MainAxisSize.min,
 
         children: [
           const Text(
             'DISCOVER LOCAL EVENT SPACES',
+
             style: TextStyle(
               color: AppTheme.gold,
               fontSize: 10,
@@ -394,7 +485,9 @@ class VenueDetailScreen extends StatelessWidget {
 
           const SizedBox(height: 14),
 
-          // Listing status does not imply accreditation.
+          // DIRECTORY LISTING STATUS
+          // Does not imply official accreditation.
+
           _buildHeroChip(
             icon: venue.isActive
                 ? Icons.location_on_outlined
@@ -413,9 +506,9 @@ class VenueDetailScreen extends StatelessWidget {
 
           const SizedBox(height: 14),
 
-          // ACTUAL VENUE NAME
           Text(
             venue.name,
+
             style: TextStyle(
               color: Colors.white,
               fontSize: isWide ? 34 : 25,
@@ -427,9 +520,10 @@ class VenueDetailScreen extends StatelessWidget {
 
           const SizedBox(height: 12),
 
-          // LOCATION
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment:
+                CrossAxisAlignment.start,
+
             children: [
               const Icon(
                 Icons.location_on_outlined,
@@ -442,6 +536,7 @@ class VenueDetailScreen extends StatelessWidget {
               Expanded(
                 child: Text(
                   _location,
+
                   style: const TextStyle(
                     color: Color(0xFFD4EAE4),
                     fontSize: 13,
@@ -456,36 +551,49 @@ class VenueDetailScreen extends StatelessWidget {
           const SizedBox(height: 16),
 
           // ORIGINAL VENUE TYPES AND CAPACITY
+
           Wrap(
             spacing: 8,
             runSpacing: 8,
+
             children: [
               if (venue.venueTypes.isEmpty)
                 _buildHeroChip(
                   icon: Icons.celebration_outlined,
                   label: 'Event Venue',
-                  background: Colors.white.withValues(
+
+                  background:
+                      Colors.white.withValues(
                     alpha: 0.10,
                   ),
+
                   foreground: Colors.white,
                 ),
 
               for (final type in venue.venueTypes)
                 _buildHeroChip(
                   icon: _iconForVenueType(type),
+
                   label: _formatType(type),
-                  background: Colors.white.withValues(
+
+                  background:
+                      Colors.white.withValues(
                     alpha: 0.10,
                   ),
+
                   foreground: Colors.white,
                 ),
 
               _buildHeroChip(
                 icon: Icons.groups_outlined,
+
                 label: '${venue.capacity} pax',
-                background: Colors.white.withValues(
+
+                background:
+                    Colors.white.withValues(
                   alpha: 0.10,
                 ),
+
                 foreground: Colors.white,
               ),
             ],
@@ -493,7 +601,7 @@ class VenueDetailScreen extends StatelessWidget {
 
           const SizedBox(height: 22),
 
-          _buildInquiryBox(context),
+          _buildContactActions(),
         ],
       ),
     );
@@ -522,6 +630,7 @@ class VenueDetailScreen extends StatelessWidget {
 
       child: Row(
         mainAxisSize: MainAxisSize.min,
+
         children: [
           Icon(
             icon,
@@ -534,6 +643,7 @@ class VenueDetailScreen extends StatelessWidget {
           Flexible(
             child: Text(
               label,
+
               style: TextStyle(
                 fontSize: 10.5,
                 fontWeight: FontWeight.w700,
@@ -547,28 +657,39 @@ class VenueDetailScreen extends StatelessWidget {
   }
 
   // ==========================================================
-  // ESTIMATED RENTAL AND DIRECT INQUIRY
+  // ESTIMATED RENTAL AND NEW CONTACT ACTIONS
+  //
+  // No booking or payment transaction.
   // ==========================================================
 
-  Widget _buildInquiryBox(BuildContext context) {
+  Widget _buildContactActions() {
     return Container(
       width: double.infinity,
+
       padding: const EdgeInsets.all(14),
 
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
+        color: Colors.white.withValues(
+          alpha: 0.08,
+        ),
+
         borderRadius: AppTheme.mediumRadius,
 
         border: Border.all(
-          color: Colors.white.withValues(alpha: 0.15),
+          color: Colors.white.withValues(
+            alpha: 0.15,
+          ),
         ),
       ),
 
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment:
+            CrossAxisAlignment.stretch,
+
         children: [
           const Text(
             'ESTIMATED RENTAL',
+
             style: TextStyle(
               color: AppTheme.gold,
               fontSize: 10,
@@ -581,6 +702,7 @@ class VenueDetailScreen extends StatelessWidget {
 
           Text(
             _price,
+
             style: const TextStyle(
               color: Colors.white,
               fontSize: 23,
@@ -591,10 +713,14 @@ class VenueDetailScreen extends StatelessWidget {
 
           const SizedBox(height: 7),
 
-          const Text(
-            'Contact the venue directly to confirm '
-            'rates, inclusions and availability.',
-            style: TextStyle(
+          Text(
+            _phone.isNotEmpty
+                ? 'Contact the venue directly to confirm '
+                    'rates, inclusions and availability.'
+                : 'Contact number is currently unavailable. '
+                    'View the listed address and map location.',
+
+            style: const TextStyle(
               color: Color(0xFFB5D8CC),
               fontSize: 11.5,
               height: 1.5,
@@ -603,16 +729,24 @@ class VenueDetailScreen extends StatelessWidget {
 
           const SizedBox(height: 14),
 
+          // ==================================================
+          // NEW: VIEW CONTACT INFORMATION
+          // Automatic smooth scrolling.
+          // ==================================================
+
           ElevatedButton.icon(
-            onPressed: () => _inquireNow(context),
+            onPressed: _viewContactInformation,
 
             icon: const Icon(
-              Icons.chat_bubble_outline_rounded,
+              Icons.contact_phone_outlined,
               size: 19,
             ),
 
             label: const Text(
-              'Inquire Now',
+              'View Contact Information',
+
+              textAlign: TextAlign.center,
+
               style: TextStyle(
                 fontWeight: FontWeight.w800,
               ),
@@ -622,12 +756,97 @@ class VenueDetailScreen extends StatelessWidget {
               backgroundColor: AppTheme.primaryLight,
               foregroundColor: AppTheme.primaryDark,
               elevation: 0,
+
               minimumSize: const Size(0, 46),
+
+              padding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 12,
+              ),
 
               shape: const RoundedRectangleBorder(
                 borderRadius: AppTheme.mediumRadius,
               ),
             ),
+          ),
+
+          const SizedBox(height: 10),
+
+          // ==================================================
+          // NEW: VIEW SELECTED VENUE IN EXISTING MAP
+          // ==================================================
+
+          OutlinedButton.icon(
+            onPressed: _hasCoordinates
+                ? _viewInMap
+                : null,
+
+            icon: const Icon(
+              Icons.map_outlined,
+              size: 19,
+            ),
+
+            label: const Text(
+              'View in Map',
+
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.white,
+
+              disabledForegroundColor:
+                  Colors.white38,
+
+              minimumSize: const Size(0, 46),
+
+              side: BorderSide(
+                color: Colors.white.withValues(
+                  alpha: 0.35,
+                ),
+              ),
+
+              backgroundColor:
+                  Colors.white.withValues(
+                alpha: 0.06,
+              ),
+
+              shape: const RoundedRectangleBorder(
+                borderRadius: AppTheme.mediumRadius,
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 8),
+
+          const Row(
+            mainAxisAlignment:
+                MainAxisAlignment.center,
+
+            children: [
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: Color(0xFFB5D8CC),
+              ),
+
+              SizedBox(width: 4),
+
+              Flexible(
+                child: Text(
+                  'Contact details are available below',
+
+                  textAlign: TextAlign.center,
+
+                  style: TextStyle(
+                    color: Color(0xFFB5D8CC),
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -636,7 +855,6 @@ class VenueDetailScreen extends StatelessWidget {
 
   // ==========================================================
   // PHOTO FALLBACK
-  // NO UNRELATED STOCK PHOTOS
   // ==========================================================
 
   Widget _buildPhotoFallback() {
@@ -646,6 +864,7 @@ class VenueDetailScreen extends StatelessWidget {
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+
           children: [
             Container(
               padding: const EdgeInsets.all(18),
@@ -666,6 +885,7 @@ class VenueDetailScreen extends StatelessWidget {
 
             const Text(
               'No photo available',
+
               style: TextStyle(
                 fontSize: 12,
                 color: AppTheme.textMuted,
@@ -678,15 +898,15 @@ class VenueDetailScreen extends StatelessWidget {
   }
 
   // ==========================================================
-  // UNIFORM EDGE-TO-EDGE VENUE PHOTO
-  // ORIGINAL 3:2 RATIO RETAINED
+  // ORIGINAL VENUE PHOTO
   // ==========================================================
 
   Widget _buildVenuePhoto(
     BuildContext context,
     String? imageUrl,
   ) {
-    if (imageUrl == null || imageUrl.trim().isEmpty) {
+    if (imageUrl == null ||
+        imageUrl.trim().isEmpty) {
       return AspectRatio(
         aspectRatio: 3 / 2,
         child: _buildPhotoFallback(),
@@ -698,20 +918,24 @@ class VenueDetailScreen extends StatelessWidget {
 
       child: Image.network(
         imageUrl,
+
         width: double.infinity,
         height: double.infinity,
+
         fit: BoxFit.cover,
+
         alignment: Alignment.center,
+
         filterQuality: FilterQuality.medium,
 
-        // Display fullscreen button only after image loads.
         frameBuilder: (
           context,
           child,
           frame,
           wasSynchronouslyLoaded,
         ) {
-          if (frame == null && !wasSynchronouslyLoaded) {
+          if (frame == null &&
+              !wasSynchronouslyLoaded) {
             return const ColoredBox(
               color: AppTheme.surfaceContainer,
 
@@ -725,10 +949,10 @@ class VenueDetailScreen extends StatelessWidget {
 
           return Stack(
             fit: StackFit.expand,
+
             children: [
               child,
 
-              // SUBTLE PHOTO GRADIENT
               Positioned(
                 bottom: 0,
                 left: 0,
@@ -742,6 +966,7 @@ class VenueDetailScreen extends StatelessWidget {
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
+
                         colors: [
                           Colors.transparent,
                           Color(0x99000000),
@@ -752,7 +977,6 @@ class VenueDetailScreen extends StatelessWidget {
                 ),
               ),
 
-              // FULLSCREEN PHOTO BUTTON
               Positioned(
                 top: 12,
                 right: 12,
@@ -763,8 +987,12 @@ class VenueDetailScreen extends StatelessWidget {
 
                   child: IconButton(
                     tooltip: 'View full photo',
+
                     onPressed: () {
-                      _openFullPhoto(context, imageUrl);
+                      _openFullPhoto(
+                        context,
+                        imageUrl,
+                      );
                     },
 
                     icon: const Icon(
@@ -789,14 +1017,15 @@ class VenueDetailScreen extends StatelessWidget {
                   children: [
                     Icon(
                       Icons.image_outlined,
-                      color: Colors.white,
                       size: 17,
+                      color: Colors.white,
                     ),
 
                     SizedBox(width: 6),
 
                     Text(
                       'Venue photo',
+
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -810,7 +1039,8 @@ class VenueDetailScreen extends StatelessWidget {
           );
         },
 
-        errorBuilder: (_, _, _) => _buildPhotoFallback(),
+        errorBuilder: (_, _, _) =>
+            _buildPhotoFallback(),
       ),
     );
   }
@@ -825,14 +1055,17 @@ class VenueDetailScreen extends StatelessWidget {
   ) {
     showDialog<void>(
       context: context,
+
       barrierColor: Colors.black87,
 
       builder: (dialogContext) {
-        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final screenSize =
+            MediaQuery.sizeOf(dialogContext);
 
         return Dialog(
           backgroundColor: AppTheme.primaryDark,
           surfaceTintColor: Colors.transparent,
+
           insetPadding: const EdgeInsets.all(16),
 
           shape: const RoundedRectangleBorder(
@@ -847,7 +1080,6 @@ class VenueDetailScreen extends StatelessWidget {
 
             child: Column(
               children: [
-                // PHOTO VIEWER HEADER
                 Container(
                   padding: const EdgeInsets.fromLTRB(
                     16, 10, 8, 10,
@@ -875,8 +1107,12 @@ class VenueDetailScreen extends StatelessWidget {
                           children: [
                             Text(
                               venue.name,
+
                               maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+
+                              overflow:
+                                  TextOverflow.ellipsis,
+
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 15,
@@ -888,6 +1124,7 @@ class VenueDetailScreen extends StatelessWidget {
 
                             const Text(
                               'Original venue photo',
+
                               style: TextStyle(
                                 color: Color(0xFFB5D8CC),
                                 fontSize: 11,
@@ -899,8 +1136,11 @@ class VenueDetailScreen extends StatelessWidget {
 
                       IconButton(
                         tooltip: 'Close photo',
+
                         onPressed: () {
-                          Navigator.of(dialogContext).pop();
+                          Navigator.of(
+                            dialogContext,
+                          ).pop();
                         },
 
                         icon: const Icon(
@@ -912,7 +1152,6 @@ class VenueDetailScreen extends StatelessWidget {
                   ),
                 ),
 
-                // ORIGINAL UNCROPPED PHOTO
                 Expanded(
                   child: ColoredBox(
                     color: const Color(0xFF091D19),
@@ -920,14 +1159,18 @@ class VenueDetailScreen extends StatelessWidget {
                     child: InteractiveViewer(
                       minScale: 1,
                       maxScale: 5,
+
                       panEnabled: true,
                       scaleEnabled: true,
 
                       child: SizedBox.expand(
                         child: Image.network(
                           imageUrl,
+
                           fit: BoxFit.contain,
+
                           alignment: Alignment.center,
+
                           filterQuality: FilterQuality.high,
 
                           loadingBuilder: (
@@ -935,10 +1178,13 @@ class VenueDetailScreen extends StatelessWidget {
                             child,
                             progress,
                           ) {
-                            if (progress == null) return child;
+                            if (progress == null) {
+                              return child;
+                            }
 
                             return const Center(
-                              child: CircularProgressIndicator(
+                              child:
+                                  CircularProgressIndicator(
                                 color: AppTheme.primaryLight,
                               ),
                             );
@@ -948,6 +1194,7 @@ class VenueDetailScreen extends StatelessWidget {
                             return const Center(
                               child: Text(
                                 'Unable to load photo',
+
                                 style: TextStyle(
                                   color: Colors.white70,
                                 ),
@@ -960,12 +1207,13 @@ class VenueDetailScreen extends StatelessWidget {
                   ),
                 ),
 
-                // PHOTO VIEWER INSTRUCTIONS
                 const Padding(
                   padding: EdgeInsets.all(12),
 
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisAlignment:
+                        MainAxisAlignment.center,
+
                     children: [
                       Icon(
                         Icons.zoom_in_rounded,
@@ -978,7 +1226,9 @@ class VenueDetailScreen extends StatelessWidget {
                       Flexible(
                         child: Text(
                           'Pinch or scroll to zoom the photo',
+
                           textAlign: TextAlign.center,
+
                           style: TextStyle(
                             color: Color(0xFFB5D8CC),
                             fontSize: 11,
@@ -1008,6 +1258,7 @@ class VenueDetailScreen extends StatelessWidget {
   }) {
     return Container(
       width: double.infinity,
+
       padding: const EdgeInsets.all(18),
 
       decoration: AppTheme.premiumCard(
@@ -1016,7 +1267,9 @@ class VenueDetailScreen extends StatelessWidget {
       ),
 
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment:
+            CrossAxisAlignment.stretch,
+
         children: [
           Row(
             children: [
@@ -1040,10 +1293,13 @@ class VenueDetailScreen extends StatelessWidget {
 
               Expanded(
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment:
+                      CrossAxisAlignment.start,
+
                   children: [
                     Text(
                       title,
+
                       style: const TextStyle(
                         color: AppTheme.textDark,
                         fontSize: 16,
@@ -1056,6 +1312,7 @@ class VenueDetailScreen extends StatelessWidget {
 
                       Text(
                         subtitle,
+
                         style: const TextStyle(
                           color: AppTheme.textMuted,
                           fontSize: 11.5,
@@ -1086,13 +1343,14 @@ class VenueDetailScreen extends StatelessWidget {
 
   // ==========================================================
   // VENUE OVERVIEW
-  // CAPACITY, DIRECTORY STATUS AND RENTAL PRICE
   // ==========================================================
 
   Widget _buildKeySpecsCard() {
     return _buildSectionCard(
       icon: Icons.dashboard_outlined,
+
       title: 'Venue Overview',
+
       subtitle: 'Essential venue information',
 
       child: LayoutBuilder(
@@ -1108,7 +1366,8 @@ class VenueDetailScreen extends StatelessWidget {
                   : 1;
 
           final itemWidth =
-              (width - spacing * (columns - 1)) / columns;
+              (width - spacing * (columns - 1)) /
+                  columns;
 
           return Wrap(
             spacing: spacing,
@@ -1126,7 +1385,6 @@ class VenueDetailScreen extends StatelessWidget {
                 ),
               ),
 
-              // DIRECTORY LISTING STATUS
               SizedBox(
                 width: itemWidth,
 
@@ -1136,6 +1394,7 @@ class VenueDetailScreen extends StatelessWidget {
                       : Icons.pause_circle_outline,
 
                   label: 'Listing Status',
+
                   value: _status,
 
                   accent: venue.isActive
@@ -1151,6 +1410,7 @@ class VenueDetailScreen extends StatelessWidget {
                   icon: Icons.payments_outlined,
                   label: 'Estimated Rental',
                   value: _price,
+
                   accent: const Color(0xFF956023),
                 ),
               ),
@@ -1180,6 +1440,7 @@ class VenueDetailScreen extends StatelessWidget {
 
       decoration: BoxDecoration(
         color: AppTheme.surfaceContainerLow,
+
         borderRadius: AppTheme.mediumRadius,
 
         border: Border.all(
@@ -1188,7 +1449,9 @@ class VenueDetailScreen extends StatelessWidget {
       ),
 
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment:
+            CrossAxisAlignment.start,
+
         children: [
           Icon(
             icon,
@@ -1200,6 +1463,7 @@ class VenueDetailScreen extends StatelessWidget {
 
           Text(
             label,
+
             style: const TextStyle(
               color: AppTheme.textMuted,
               fontSize: 10.5,
@@ -1211,6 +1475,7 @@ class VenueDetailScreen extends StatelessWidget {
 
           Text(
             value,
+
             style: TextStyle(
               color: accent,
               fontSize: 13,
@@ -1228,19 +1493,22 @@ class VenueDetailScreen extends StatelessWidget {
   // ==========================================================
 
   Widget _buildAboutCard() {
-    final description = (venue.description ?? '').trim();
+    final description =
+        (venue.description ?? '').trim();
 
     return _buildSectionCard(
       icon: Icons.villa_outlined,
+
       title: 'About this Venue',
+
       subtitle: 'Learn more about this event space',
 
       child: Text(
         description.isNotEmpty
             ? description
             : 'This event venue is located in '
-                '$_location, with a listed guest '
-                'capacity of ${venue.capacity} pax. '
+                '$_location, with a listed guest capacity '
+                'of ${venue.capacity} pax. '
                 'Contact the venue directly for more '
                 'information about its facilities, '
                 'services and rental inclusions.',
@@ -1256,24 +1524,31 @@ class VenueDetailScreen extends StatelessWidget {
 
   // ==========================================================
   // LOCATION AND CONTACT INFORMATION
+  // AUTOMATIC SCROLL DESTINATION
   // ==========================================================
 
   Widget _buildLocationCoordinatesCard(
     BuildContext context,
   ) {
     return _buildSectionCard(
-      icon: Icons.location_on_outlined,
-      title: 'Location & Contact',
+      icon: Icons.contact_phone_outlined,
+
+      title: 'Location & Contact Information',
+
       subtitle: 'Connect directly with the venue',
 
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment:
+            CrossAxisAlignment.stretch,
 
         children: [
           // COMPLETE ADDRESS
+
           _buildDetailRow(
             icon: Icons.location_on_outlined,
+
             title: 'Complete Address',
+
             subtitle: _address,
 
             onCopy: () {
@@ -1290,22 +1565,27 @@ class VenueDetailScreen extends StatelessWidget {
             color: AppTheme.borderLight,
           ),
 
-          // ORIGINAL GPS COORDINATES
+          // GPS COORDINATES
+
           _buildDetailRow(
             icon: Icons.map_outlined,
+
             title: 'GPS Coordinates',
 
-            subtitle:
-                '${venue.latitude.toStringAsFixed(5)}, '
-                '${venue.longitude.toStringAsFixed(5)}',
+            subtitle: _hasCoordinates
+                ? '${venue.latitude.toStringAsFixed(5)}, '
+                    '${venue.longitude.toStringAsFixed(5)}'
+                : 'Location coordinates unavailable',
 
-            onCopy: () {
-              _copyToClipboard(
-                context,
-                '${venue.latitude}, ${venue.longitude}',
-                'GPS coordinates',
-              );
-            },
+            onCopy: _hasCoordinates
+                ? () {
+                    _copyToClipboard(
+                      context,
+                      '${venue.latitude}, ${venue.longitude}',
+                      'GPS coordinates',
+                    );
+                  }
+                : null,
           ),
 
           const Divider(
@@ -1313,10 +1593,12 @@ class VenueDetailScreen extends StatelessWidget {
             color: AppTheme.borderLight,
           ),
 
-          // ORIGINAL CONTACT NUMBER
+          // CONTACT NUMBER
+
           _buildDetailRow(
             icon: Icons.phone_outlined,
-            title: 'Direct Inquiries',
+
+            title: 'Contact Number',
 
             subtitle: _phone.isNotEmpty
                 ? _phone
@@ -1332,6 +1614,82 @@ class VenueDetailScreen extends StatelessWidget {
                   }
                 : null,
           ),
+
+          const Divider(
+            height: 26,
+            color: AppTheme.borderLight,
+          ),
+
+          // RENTAL INFORMATION
+
+          _buildDetailRow(
+            icon: Icons.payments_outlined,
+
+            title: 'Estimated Rental',
+
+            subtitle: _price,
+          ),
+
+          const SizedBox(height: 18),
+
+          // ADDITIONAL MAP SHORTCUT
+
+          OutlinedButton.icon(
+            onPressed: _hasCoordinates
+                ? _viewInMap
+                : null,
+
+            icon: const Icon(
+              Icons.map_outlined,
+              size: 20,
+            ),
+
+            label: const Text(
+              'View in Map',
+
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.primary,
+
+              minimumSize: const Size(0, 46),
+
+              side: const BorderSide(
+                color: AppTheme.primary,
+              ),
+
+              shape: const RoundedRectangleBorder(
+                borderRadius: AppTheme.mediumRadius,
+              ),
+            ),
+          ),
+
+          if (_phone.isEmpty) ...[
+            const SizedBox(height: 14),
+
+            Container(
+              padding: const EdgeInsets.all(12),
+
+              decoration: const BoxDecoration(
+                color: AppTheme.surfaceContainerLow,
+                borderRadius: AppTheme.smallRadius,
+              ),
+
+              child: const Text(
+                'This venue has not provided a contact '
+                'number in the directory.',
+
+                style: TextStyle(
+                  color: AppTheme.textMuted,
+                  fontSize: 11.5,
+                  height: 1.5,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1348,7 +1706,8 @@ class VenueDetailScreen extends StatelessWidget {
     VoidCallback? onCopy,
   }) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment:
+          CrossAxisAlignment.start,
 
       children: [
         Container(
@@ -1371,11 +1730,13 @@ class VenueDetailScreen extends StatelessWidget {
 
         Expanded(
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment:
+                CrossAxisAlignment.start,
 
             children: [
               Text(
                 title,
+
                 style: const TextStyle(
                   color: AppTheme.textMuted,
                   fontSize: 11,
@@ -1387,6 +1748,7 @@ class VenueDetailScreen extends StatelessWidget {
 
               SelectableText(
                 subtitle,
+
                 style: const TextStyle(
                   color: AppTheme.textDark,
                   fontSize: 13.5,
@@ -1403,6 +1765,7 @@ class VenueDetailScreen extends StatelessWidget {
 
           IconButton(
             tooltip: 'Copy $title',
+
             onPressed: onCopy,
 
             icon: const Icon(
@@ -1421,18 +1784,23 @@ class VenueDetailScreen extends StatelessWidget {
   }
 
   // ==========================================================
-  // GUEST REVIEWS AND AI SENTIMENT ANALYSIS
-  // EXISTING REVIEW API AND AI MODEL RETAINED
+  // CUSTOMER REVIEWS AND AI SENTIMENT ANALYSIS
+  //
+  // Customer-only review submission is handled
+  // by the updated ReviewsSection and ReviewService.
   // ==========================================================
 
   Widget _buildReviewsContainer() {
     return _buildSectionCard(
       icon: Icons.rate_review_outlined,
-      title: 'Guest Reviews & Sentiment',
-      subtitle: 'Discover guest experiences',
+
+      title: 'Customer Reviews & Sentiment',
+
+      subtitle: 'Discover customer experiences',
 
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment:
+            CrossAxisAlignment.stretch,
 
         children: [
           Container(
@@ -1448,7 +1816,8 @@ class VenueDetailScreen extends StatelessWidget {
             ),
 
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment:
+                  CrossAxisAlignment.start,
 
               children: [
                 Container(
@@ -1471,11 +1840,13 @@ class VenueDetailScreen extends StatelessWidget {
 
                 const Expanded(
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment:
+                        CrossAxisAlignment.start,
 
                     children: [
                       Text(
                         'AI-Powered Sentiment Analysis',
+
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
@@ -1486,9 +1857,10 @@ class VenueDetailScreen extends StatelessWidget {
                       SizedBox(height: 5),
 
                       Text(
-                        'Guest feedback is analyzed '
+                        'Customer feedback is analyzed '
                         'and classified as positive, '
                         'neutral, or negative.',
+
                         style: TextStyle(
                           fontSize: 11,
                           height: 1.5,
@@ -1504,7 +1876,8 @@ class VenueDetailScreen extends StatelessWidget {
 
           const SizedBox(height: 16),
 
-          // ORIGINAL ENTITY TYPE AND VENUE ID
+          // Existing venue reviews integration.
+
           ReviewsSection(
             entityType: 'venue',
             entityId: venue.id,

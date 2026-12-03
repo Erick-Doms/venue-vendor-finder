@@ -7,20 +7,41 @@ import 'package:venue_vendor_finder/data/services/review_service.dart';
 
 // ============================================================
 // OPEN PREMIUM WRITE REVIEW BOTTOM SHEET
+//
+// RBAC: Only Customer accounts can open this form.
 // ============================================================
 
 Future<Review?> showWriteReviewSheet(
   BuildContext context, {
   required String entityType,
   required String entityId,
-}) {
+}) async {
+  if (!AuthService.canWriteReviews) {
+    final message = !AuthService.isLoggedIn
+        ? 'Please log in with a Customer account.'
+        : !AuthService.isProfileVerified
+            ? 'Unable to verify your account permissions. '
+                'Please refresh your profile.'
+            : 'Only Customer accounts can submit ratings and reviews.';
+
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: AppTheme.danger,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+
+    return null;
+  }
+
   return showModalBottomSheet<Review>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
 
     // Prevent accidental dismissal.
-    // Close button remains available when not submitting.
+
     isDismissible: false,
     enableDrag: false,
 
@@ -48,6 +69,10 @@ const List<String> _languages = [
   'Mixed',
 ];
 
+// ============================================================
+// WRITE REVIEW SHEET
+// ============================================================
+
 class _WriteReviewSheet extends StatefulWidget {
   final String entityType;
   final String entityId;
@@ -66,7 +91,8 @@ class _WriteReviewSheetState
     extends State<_WriteReviewSheet> {
   final _controller = TextEditingController();
 
-  // Require the user to select a rating.
+  final _reviewService = ReviewService();
+
   int _rating = 0;
 
   String _language = 'Bisaya';
@@ -75,27 +101,73 @@ class _WriteReviewSheetState
 
   String? _error;
 
+  late final String? _sessionToken;
+
+  late final String _sessionUrl;
+
   // ==========================================================
-  // LOGIN AND SUBMISSION VALIDATION
+  // INITIALIZATION
   // ==========================================================
 
-  bool get _isLoggedIn {
-    final token = AuthService.token;
+  @override
+  void initState() {
+    super.initState();
 
-    return token != null &&
-        token.trim().isNotEmpty;
+    _sessionToken = AuthService.token;
+
+    _sessionUrl = AuthService.baseUrl;
   }
 
+  // ==========================================================
+  // CUSTOMER-ONLY PERMISSIONS
+  //
+  // Verify the current session before allowing interaction.
+  // ==========================================================
+
+  bool get _hasPermission =>
+      AuthService.canWriteReviews &&
+      _sessionToken != null &&
+      AuthService.token == _sessionToken &&
+      AuthService.baseUrl == _sessionUrl;
+
   bool get _canSubmit =>
-      _isLoggedIn &&
+      _hasPermission &&
       !_saving &&
       _rating >= 1 &&
       _rating <= 5 &&
+      _languages.contains(_language) &&
       _controller.text.trim().length >= 3 &&
       _controller.text.trim().length <= 2000;
 
+  String get _accessMessage {
+    if (!AuthService.isLoggedIn) {
+      return 'Please log in with a Customer account '
+          'before submitting a review.';
+    }
+
+    if (!AuthService.isProfileVerified) {
+      return 'Unable to verify your account permissions. '
+          'Please refresh your profile or log in again.';
+    }
+
+    if (!AuthService.isCustomer) {
+      return 'Only Customer accounts can submit '
+          'ratings and reviews. Your account has '
+          'read-only access to community feedback.';
+    }
+
+    if (AuthService.token != _sessionToken ||
+        AuthService.baseUrl != _sessionUrl) {
+      return 'Your account session has changed. '
+          'Please close and reopen the review form.';
+    }
+
+    return 'You do not have permission '
+        'to submit this review.';
+  }
+
   // ==========================================================
-  // INTERACTIVE RATING EXPRESSION
+  // INTERACTIVE RATING EXPRESSIONS
   // ==========================================================
 
   static const List<String> _ratingFaces = [
@@ -140,23 +212,31 @@ class _WriteReviewSheetState
   @override
   void dispose() {
     _controller.dispose();
+
     super.dispose();
   }
 
   // ==========================================================
-  // ORIGINAL BACKEND REVIEW SUBMISSION
+  // CUSTOMER REVIEW SUBMISSION
+  //
+  // Backend performs the final role authorization
+  // and actual machine learning sentiment prediction.
   // ==========================================================
 
   Future<void> _submit() async {
     if (_saving) return;
 
-    if (!_isLoggedIn) {
+    // RBAC: Validate current account permissions.
+
+    if (!_hasPermission) {
       setState(() {
-        _error = 'Please log in before submitting.';
+        _error = _accessMessage;
       });
 
       return;
     }
+
+    // Validate rating.
 
     if (_rating < 1 || _rating > 5) {
       setState(() {
@@ -165,6 +245,8 @@ class _WriteReviewSheetState
 
       return;
     }
+
+    // Validate review text.
 
     final text = _controller.text.trim();
 
@@ -186,6 +268,17 @@ class _WriteReviewSheetState
       return;
     }
 
+    // Validate selected language.
+
+    if (!_languages.contains(_language)) {
+      setState(() {
+        _error =
+            'Please select a valid review language.';
+      });
+
+      return;
+    }
+
     FocusScope.of(context).unfocus();
 
     setState(() {
@@ -194,20 +287,40 @@ class _WriteReviewSheetState
     });
 
     try {
-      // Original API retained.
-      // The backend performs sentiment prediction.
+      // ReviewService also performs customer-only validation.
+
       final review =
-          await ReviewService().submitReview(
+          await _reviewService.submitReview(
         entityType: widget.entityType,
+
         entityId: widget.entityId,
+
         text: text,
+
         rating: _rating,
+
         language: _language,
       );
 
       if (!mounted) return;
 
-      // Return actual review to the parent screen.
+      // Check that the same customer session is still active.
+
+      if (!_hasPermission) {
+        setState(() {
+          _saving = false;
+          _error = _accessMessage;
+        });
+
+        return;
+      }
+
+      setState(() {
+        _saving = false;
+      });
+
+      // Return the actual backend review to ReviewsSection.
+
       Navigator.of(context).pop(review);
     } catch (e) {
       if (!mounted) return;
@@ -236,7 +349,10 @@ class _WriteReviewSheetState
       canPop: !_saving,
 
       child: AnimatedPadding(
-        duration: const Duration(milliseconds: 180),
+        duration: const Duration(
+          milliseconds: 180,
+        ),
+
         curve: Curves.easeOut,
 
         padding: EdgeInsets.only(
@@ -257,11 +373,11 @@ class _WriteReviewSheetState
 
             child: SingleChildScrollView(
               keyboardDismissBehavior:
-                  ScrollViewKeyboardDismissBehavior
-                      .onDrag,
+                  ScrollViewKeyboardDismissBehavior.onDrag,
 
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+
                 crossAxisAlignment:
                     CrossAxisAlignment.stretch,
 
@@ -276,8 +392,12 @@ class _WriteReviewSheetState
                           CrossAxisAlignment.stretch,
 
                       children: [
-                        if (!_isLoggedIn) ...[
-                          _buildLoginWarning(),
+                        // RBAC: Display access warning if
+                        // the customer session is unavailable.
+
+                        if (!_hasPermission) ...[
+                          _buildAccessWarning(),
+
                           const SizedBox(height: 18),
                         ],
 
@@ -303,11 +423,13 @@ class _WriteReviewSheetState
 
                         if (_error != null) ...[
                           const SizedBox(height: 14),
+
                           _buildErrorMessage(),
                         ],
 
                         if (_saving) ...[
                           const SizedBox(height: 16),
+
                           _buildProcessingState(),
                         ],
 
@@ -366,6 +488,7 @@ class _WriteReviewSheetState
           Center(
             child: Container(
               width: 40,
+
               height: 4,
 
               decoration: BoxDecoration(
@@ -384,6 +507,7 @@ class _WriteReviewSheetState
             children: [
               Container(
                 width: 46,
+
                 height: 46,
 
                 decoration: BoxDecoration(
@@ -397,7 +521,9 @@ class _WriteReviewSheetState
 
                 child: const Icon(
                   Icons.rate_review_outlined,
+
                   color: AppTheme.gold,
+
                   size: 25,
                 ),
               ),
@@ -415,7 +541,9 @@ class _WriteReviewSheetState
 
                 icon: const Icon(
                   Icons.close_rounded,
+
                   color: Colors.white,
+
                   size: 25,
                 ),
               ),
@@ -429,8 +557,11 @@ class _WriteReviewSheetState
 
             style: TextStyle(
               color: AppTheme.gold,
+
               fontSize: 10,
+
               letterSpacing: 1.3,
+
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -442,9 +573,13 @@ class _WriteReviewSheetState
 
             style: TextStyle(
               fontSize: 25,
+
               fontWeight: FontWeight.w800,
+
               letterSpacing: -0.7,
+
               color: Colors.white,
+
               height: 1.2,
             ),
           ),
@@ -457,10 +592,69 @@ class _WriteReviewSheetState
 
             style: TextStyle(
               color: Color(0xFFD4EAE4),
+
               fontSize: 12,
+
               height: 1.5,
             ),
           ),
+
+          // ==================================================
+          // CUSTOMER ACCOUNT INDICATOR
+          // ==================================================
+
+          if (_hasPermission) ...[
+            const SizedBox(height: 14),
+
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 7,
+              ),
+
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(
+                  alpha: 0.10,
+                ),
+
+                borderRadius: AppTheme.pillRadius,
+
+                border: Border.all(
+                  color: Colors.white.withValues(
+                    alpha: 0.18,
+                  ),
+                ),
+              ),
+
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+
+                children: [
+                  Icon(
+                    Icons.person_outline_rounded,
+
+                    color: AppTheme.gold,
+
+                    size: 16,
+                  ),
+
+                  SizedBox(width: 6),
+
+                  Text(
+                    'Customer Account',
+
+                    style: TextStyle(
+                      color: Colors.white,
+
+                      fontSize: 11,
+
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -496,7 +690,9 @@ class _WriteReviewSheetState
 
             style: TextStyle(
               color: AppTheme.textDark,
+
               fontSize: 15,
+
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -504,6 +700,7 @@ class _WriteReviewSheetState
           const SizedBox(height: 14),
 
           // Animated facial expression.
+
           AnimatedSwitcher(
             duration: const Duration(
               milliseconds: 250,
@@ -515,8 +712,10 @@ class _WriteReviewSheetState
             ) {
               return ScaleTransition(
                 scale: animation,
+
                 child: FadeTransition(
                   opacity: animation,
+
                   child: child,
                 ),
               );
@@ -536,6 +735,7 @@ class _WriteReviewSheetState
           const SizedBox(height: 10),
 
           // Responsive interactive stars.
+
           LayoutBuilder(
             builder: (context, constraints) {
               final buttonWidth =
@@ -548,6 +748,7 @@ class _WriteReviewSheetState
 
                 children: List.generate(
                   5,
+
                   (index) {
                     final value = index + 1;
 
@@ -556,20 +757,23 @@ class _WriteReviewSheetState
 
                     return SizedBox(
                       width: buttonWidth,
+
                       height: 50,
 
                       child: IconButton(
-                        tooltip:
-                            'Rate $value out of 5',
+                        tooltip: 'Rate $value out of 5',
 
                         padding: EdgeInsets.zero,
 
+                        // RBAC: Disable unauthorized rating.
+
                         onPressed:
-                            _saving || !_isLoggedIn
+                            _saving || !_hasPermission
                                 ? null
                                 : () {
                                     setState(() {
                                       _rating = value;
+
                                       _error = null;
                                     });
                                   },
@@ -582,8 +786,7 @@ class _WriteReviewSheetState
                           child: Icon(
                             selected
                                 ? Icons.star_rounded
-                                : Icons
-                                    .star_outline_rounded,
+                                : Icons.star_outline_rounded,
 
                             key: ValueKey(
                               '$value-$selected',
@@ -633,6 +836,7 @@ class _WriteReviewSheetState
                     : AppTheme.primary,
 
                 fontSize: 14,
+
                 fontWeight: FontWeight.w800,
               ),
             ),
@@ -658,7 +862,9 @@ class _WriteReviewSheetState
 
           style: TextStyle(
             color: AppTheme.textDark,
+
             fontSize: 14,
+
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -670,6 +876,7 @@ class _WriteReviewSheetState
 
           style: TextStyle(
             color: AppTheme.textMuted,
+
             fontSize: 11.5,
           ),
         ),
@@ -687,6 +894,7 @@ class _WriteReviewSheetState
 
             return Wrap(
               spacing: gap,
+
               runSpacing: gap,
 
               children: [
@@ -711,6 +919,7 @@ class _WriteReviewSheetState
 
             decoration: const BoxDecoration(
               color: AppTheme.primaryLight,
+
               borderRadius: AppTheme.smallRadius,
             ),
 
@@ -721,7 +930,9 @@ class _WriteReviewSheetState
               children: [
                 Icon(
                   Icons.translate_rounded,
+
                   color: AppTheme.primary,
+
                   size: 18,
                 ),
 
@@ -734,7 +945,9 @@ class _WriteReviewSheetState
 
                     style: TextStyle(
                       color: AppTheme.primary,
+
                       fontSize: 11,
+
                       height: 1.5,
                     ),
                   ),
@@ -747,6 +960,10 @@ class _WriteReviewSheetState
     );
   }
 
+  // ==========================================================
+  // INDIVIDUAL LANGUAGE BUTTON
+  // ==========================================================
+
   Widget _buildLanguageButton(String language) {
     final selected = _language == language;
 
@@ -756,6 +973,7 @@ class _WriteReviewSheetState
 
     return Semantics(
       selected: selected,
+
       button: true,
 
       child: Material(
@@ -766,11 +984,15 @@ class _WriteReviewSheetState
         child: InkWell(
           borderRadius: AppTheme.mediumRadius,
 
-          onTap: _saving || !_isLoggedIn
+          // RBAC: Disable language selection
+          // when account permission is unavailable.
+
+          onTap: _saving || !_hasPermission
               ? null
               : () {
                   setState(() {
                     _language = language;
+
                     _error = null;
                   });
                 },
@@ -811,6 +1033,7 @@ class _WriteReviewSheetState
                       : Icons.chat_bubble_outline,
 
                   color: foreground,
+
                   size: 18,
                 ),
 
@@ -822,7 +1045,9 @@ class _WriteReviewSheetState
 
                     style: TextStyle(
                       color: foreground,
+
                       fontSize: 12,
+
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -831,7 +1056,9 @@ class _WriteReviewSheetState
                 if (selected)
                   const Icon(
                     Icons.check_circle_rounded,
+
                     size: 16,
+
                     color: Colors.white,
                   ),
               ],
@@ -857,7 +1084,9 @@ class _WriteReviewSheetState
 
           style: TextStyle(
             color: AppTheme.textDark,
+
             fontSize: 14,
+
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -869,7 +1098,9 @@ class _WriteReviewSheetState
 
           style: TextStyle(
             color: AppTheme.textMuted,
+
             fontSize: 11.5,
+
             height: 1.5,
           ),
         ),
@@ -879,9 +1110,12 @@ class _WriteReviewSheetState
         TextField(
           controller: _controller,
 
-          enabled: !_saving && _isLoggedIn,
+          // RBAC: Customer-only text input.
+
+          enabled: !_saving && _hasPermission,
 
           minLines: 4,
+
           maxLines: 6,
 
           maxLength: 2000,
@@ -898,7 +1132,9 @@ class _WriteReviewSheetState
 
           style: const TextStyle(
             color: AppTheme.textDark,
+
             fontSize: 13.5,
+
             height: 1.6,
           ),
 
@@ -907,11 +1143,14 @@ class _WriteReviewSheetState
 
             hintStyle: const TextStyle(
               color: AppTheme.textMuted,
+
               fontSize: 12.5,
+
               height: 1.5,
             ),
 
             filled: true,
+
             fillColor: AppTheme.surfaceSoft,
 
             contentPadding:
@@ -940,12 +1179,23 @@ class _WriteReviewSheetState
 
               borderSide: BorderSide(
                 color: AppTheme.primary,
+
                 width: 1.5,
+              ),
+            ),
+
+            disabledBorder:
+                const OutlineInputBorder(
+              borderRadius: AppTheme.mediumRadius,
+
+              borderSide: BorderSide(
+                color: AppTheme.borderLight,
               ),
             ),
 
             counterStyle: const TextStyle(
               fontSize: 10.5,
+
               color: AppTheme.textMuted,
             ),
           ),
@@ -956,6 +1206,7 @@ class _WriteReviewSheetState
 
           style: TextStyle(
             color: AppTheme.textMuted,
+
             fontSize: 10.5,
           ),
         ),
@@ -988,16 +1239,20 @@ class _WriteReviewSheetState
         children: [
           Container(
             width: 40,
+
             height: 40,
 
             decoration: const BoxDecoration(
               color: AppTheme.primaryLight,
+
               borderRadius: AppTheme.smallRadius,
             ),
 
             child: const Icon(
               Icons.auto_awesome_rounded,
+
               size: 23,
+
               color: AppTheme.primary,
             ),
           ),
@@ -1015,7 +1270,9 @@ class _WriteReviewSheetState
 
                   style: TextStyle(
                     color: AppTheme.primary,
+
                     fontSize: 12,
+
                     fontWeight: FontWeight.w800,
                   ),
                 ),
@@ -1029,7 +1286,24 @@ class _WriteReviewSheetState
 
                   style: TextStyle(
                     fontSize: 11.5,
+
                     color: AppTheme.textBody,
+
+                    height: 1.5,
+                  ),
+                ),
+
+                SizedBox(height: 7),
+
+                Text(
+                  'Your star rating and the AI sentiment '
+                  'prediction are separate measures.',
+
+                  style: TextStyle(
+                    fontSize: 11,
+
+                    color: AppTheme.textMuted,
+
                     height: 1.5,
                   ),
                 ),
@@ -1038,24 +1312,31 @@ class _WriteReviewSheetState
 
                 Wrap(
                   spacing: 5,
+
                   runSpacing: 5,
 
                   children: [
                     _SentimentLabel(
                       label: 'Positive',
+
                       color: AppTheme.success,
+
                       icon: Icons.sentiment_satisfied_alt,
                     ),
 
                     _SentimentLabel(
                       label: 'Neutral',
+
                       color: Color(0xFF64748B),
+
                       icon: Icons.sentiment_neutral,
                     ),
 
                     _SentimentLabel(
                       label: 'Negative',
+
                       color: AppTheme.danger,
+
                       icon: Icons.sentiment_dissatisfied,
                     ),
                   ],
@@ -1069,41 +1350,68 @@ class _WriteReviewSheetState
   }
 
   // ==========================================================
-  // LOGIN REQUIRED
+  // ROLE-BASED ACCESS WARNING
   // ==========================================================
 
-  Widget _buildLoginWarning() {
+  Widget _buildAccessWarning() {
     return Container(
       padding: const EdgeInsets.all(12),
 
       decoration: const BoxDecoration(
         color: AppTheme.dangerLight,
+
         borderRadius: AppTheme.mediumRadius,
       ),
 
-      child: const Row(
+      child: Row(
         crossAxisAlignment:
             CrossAxisAlignment.start,
 
         children: [
-          Icon(
+          const Icon(
             Icons.lock_outline_rounded,
+
             color: AppTheme.danger,
+
             size: 21,
           ),
 
-          SizedBox(width: 8),
+          const SizedBox(width: 8),
 
           Expanded(
-            child: Text(
-              'Please log in before submitting a review.',
+            child: Column(
+              crossAxisAlignment:
+                  CrossAxisAlignment.start,
 
-              style: TextStyle(
-                color: AppTheme.danger,
-                fontSize: 12,
-                height: 1.5,
-                fontWeight: FontWeight.w600,
-              ),
+              children: [
+                const Text(
+                  'Review Access Restricted',
+
+                  style: TextStyle(
+                    color: AppTheme.danger,
+
+                    fontSize: 13,
+
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+
+                const SizedBox(height: 5),
+
+                Text(
+                  _accessMessage,
+
+                  style: const TextStyle(
+                    color: AppTheme.danger,
+
+                    fontSize: 12,
+
+                    height: 1.5,
+
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -1121,6 +1429,7 @@ class _WriteReviewSheetState
 
       decoration: const BoxDecoration(
         color: AppTheme.dangerLight,
+
         borderRadius: AppTheme.mediumRadius,
       ),
 
@@ -1131,7 +1440,9 @@ class _WriteReviewSheetState
         children: [
           const Icon(
             Icons.error_outline_rounded,
+
             color: AppTheme.danger,
+
             size: 20,
           ),
 
@@ -1143,7 +1454,9 @@ class _WriteReviewSheetState
 
               style: const TextStyle(
                 color: AppTheme.danger,
+
                 fontSize: 12,
+
                 height: 1.5,
               ),
             ),
@@ -1163,6 +1476,7 @@ class _WriteReviewSheetState
 
       decoration: const BoxDecoration(
         color: AppTheme.primaryLight,
+
         borderRadius: AppTheme.mediumRadius,
       ),
 
@@ -1170,7 +1484,9 @@ class _WriteReviewSheetState
         children: [
           const Icon(
             Icons.psychology_outlined,
+
             color: AppTheme.primary,
+
             size: 30,
           ),
 
@@ -1181,7 +1497,9 @@ class _WriteReviewSheetState
 
             style: TextStyle(
               color: AppTheme.primary,
+
               fontSize: 13,
+
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -1195,6 +1513,7 @@ class _WriteReviewSheetState
 
             style: TextStyle(
               color: AppTheme.textBody,
+
               fontSize: 11.5,
             ),
           ),
@@ -1206,7 +1525,9 @@ class _WriteReviewSheetState
 
             child: const LinearProgressIndicator(
               minHeight: 6,
+
               color: AppTheme.primary,
+
               backgroundColor: AppTheme.surface,
             ),
           ),
@@ -1224,10 +1545,15 @@ class _WriteReviewSheetState
       width: double.infinity,
 
       child: ElevatedButton.icon(
-        onPressed: _canSubmit ? _submit : null,
+        // RBAC: Enable only for valid Customer sessions.
+
+        onPressed: _canSubmit
+            ? _submit
+            : null,
 
         style: ElevatedButton.styleFrom(
           backgroundColor: AppTheme.primary,
+
           foregroundColor: Colors.white,
 
           disabledBackgroundColor:
@@ -1253,25 +1579,33 @@ class _WriteReviewSheetState
         icon: _saving
             ? const SizedBox(
                 width: 19,
+
                 height: 19,
 
                 child: CircularProgressIndicator(
                   color: Colors.white,
+
                   strokeWidth: 2,
                 ),
               )
-            : const Icon(
-                Icons.send_rounded,
+            : Icon(
+                _hasPermission
+                    ? Icons.send_rounded
+                    : Icons.lock_outline_rounded,
+
                 size: 19,
               ),
 
         label: Text(
           _saving
               ? 'Analyzing Review...'
-              : 'Submit Review',
+              : !_hasPermission
+                  ? 'Customer Access Required'
+                  : 'Submit Review',
 
           style: const TextStyle(
             fontSize: 14,
+
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -1286,7 +1620,9 @@ class _WriteReviewSheetState
 
 class _SentimentLabel extends StatelessWidget {
   final String label;
+
   final Color color;
+
   final IconData icon;
 
   const _SentimentLabel({
@@ -1315,7 +1651,9 @@ class _SentimentLabel extends StatelessWidget {
         children: [
           Icon(
             icon,
+
             color: color,
+
             size: 13,
           ),
 
@@ -1326,7 +1664,9 @@ class _SentimentLabel extends StatelessWidget {
 
             style: TextStyle(
               color: color,
+
               fontSize: 9.5,
+
               fontWeight: FontWeight.w700,
             ),
           ),

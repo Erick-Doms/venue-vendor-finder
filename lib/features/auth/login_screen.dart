@@ -12,6 +12,10 @@ import 'package:venue_vendor_finder/features/home/home_screen.dart';
 import 'package:venue_vendor_finder/features/welcome/welcome_screen.dart';
 import 'package:venue_vendor_finder/widgets/captcha_box.dart';
 
+// ==========================================================
+// LOGIN SCREEN
+// ==========================================================
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -45,9 +49,9 @@ class _LoginScreenState extends State<LoginScreen> {
   int _lockoutRemaining = 0;
   bool _isIpLockout = false;
 
-  // ==========================================================
+  // ========================================================
   // INITIALIZATION
-  // ==========================================================
+  // ========================================================
 
   @override
   void initState() {
@@ -58,15 +62,17 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void dispose() {
     _lockoutTimer?.cancel();
+
     _emailController.dispose();
     _passwordController.dispose();
     _captchaController.dispose();
+
     super.dispose();
   }
 
-  // ==========================================================
-  // ORIGINAL LOGIN LOCKOUT SECURITY
-  // ==========================================================
+  // ========================================================
+  // LOGIN LOCKOUT SECURITY
+  // ========================================================
 
   void _startLockoutCountdown(
     int seconds, {
@@ -74,7 +80,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }) {
     _lockoutTimer?.cancel();
 
-    if (seconds <= 0) return;
+    if (seconds <= 0 || !mounted) return;
 
     setState(() {
       _lockoutRemaining = seconds;
@@ -106,9 +112,14 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  // ========================================================
+  // HANDLE BACKEND LOCKOUT MESSAGES
+  // ========================================================
+
   void _handleLockoutFromMessage(String msg) {
     final ipMinSec = RegExp(
       r'Try again in (\d+)m (\d+)s',
+      caseSensitive: false,
     ).firstMatch(msg);
 
     if (ipMinSec != null) {
@@ -128,6 +139,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
     final ipBlocked = RegExp(
       r'Blocked for (\d+) minutes?',
+      caseSensitive: false,
     ).firstMatch(msg);
 
     if (ipBlocked != null) {
@@ -144,6 +156,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
     final secOnly = RegExp(
       r'Try again in (\d+)s',
+      caseSensitive: false,
     ).firstMatch(msg);
 
     if (secOnly != null) {
@@ -186,18 +199,30 @@ class _LoginScreenState extends State<LoginScreen> {
     return _loginError ?? '';
   }
 
-  // ==========================================================
-  // ORIGINAL CAPTCHA SECURITY
-  // ==========================================================
+  // ========================================================
+  // CAPTCHA SECURITY
+  // ========================================================
 
   Future<void> _loadCaptcha() async {
+    if (!mounted) return;
+
     final requestId = ++_captchaRequestId;
+    final serverUrl = AuthService.baseUrl;
 
     setState(() {
       _captchaLoading = true;
+
       _captchaId = '';
       _captchaChallenge = '';
+
       _captchaController.clear();
+
+      if (_loginError?.startsWith(
+            'Failed to load CAPTCHA:',
+          ) ==
+          true) {
+        _loginError = null;
+      }
     });
 
     try {
@@ -205,21 +230,33 @@ class _LoginScreenState extends State<LoginScreen> {
         const Duration(seconds: 10),
       );
 
-      if (!mounted || requestId != _captchaRequestId) {
+      if (!mounted ||
+          requestId != _captchaRequestId ||
+          AuthService.baseUrl != serverUrl) {
         return;
       }
 
-      setState(() {
-        _captchaId =
-            (data['captcha_id'] ?? '').toString();
+      final captchaId =
+          (data['captcha_id'] ?? '').toString();
 
-        _captchaChallenge =
-            (data['challenge'] ?? '').toString();
+      final challenge =
+          (data['challenge'] ?? '').toString();
+
+      if (captchaId.isEmpty || challenge.isEmpty) {
+        throw Exception(
+          'Invalid CAPTCHA response from server.',
+        );
+      }
+
+      setState(() {
+        _captchaId = captchaId;
+        _captchaChallenge = challenge;
 
         _captchaController.clear();
       });
     } catch (e) {
-      if (!mounted || requestId != _captchaRequestId) {
+      if (!mounted ||
+          requestId != _captchaRequestId) {
         return;
       }
 
@@ -227,7 +264,8 @@ class _LoginScreenState extends State<LoginScreen> {
         _loginError = 'Failed to load CAPTCHA: $e';
       });
     } finally {
-      if (mounted && requestId == _captchaRequestId) {
+      if (mounted &&
+          requestId == _captchaRequestId) {
         setState(() {
           _captchaLoading = false;
         });
@@ -235,9 +273,9 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  // ==========================================================
-  // ORIGINAL DYNAMIC SERVER SETTINGS
-  // ==========================================================
+  // ========================================================
+  // DYNAMIC SERVER SETTINGS
+  // ========================================================
 
   Future<void> _openServerSettings() async {
     if (kIsWeb || _loading) return;
@@ -258,9 +296,39 @@ class _LoginScreenState extends State<LoginScreen> {
     await _loadCaptcha();
   }
 
-  // ==========================================================
-  // ORIGINAL LOGIN AUTHENTICATION
-  // ==========================================================
+  // ========================================================
+  // ROLE-BASED ACCESS CONTROL
+  //
+  // Customer     -> HomeScreen
+  // Vendor Owner -> HomeScreen + My Listings
+  // Venue Owner  -> HomeScreen + My Listings
+  // Admin        -> AdminPanelScreen
+  //
+  // Role must come from the authenticated backend profile.
+  // ========================================================
+
+  Widget? _getAuthorizedDestination() {
+    if (!AuthService.isLoggedIn ||
+        !AuthService.isProfileVerified) {
+      return null;
+    }
+
+    if (AuthService.isAdmin) {
+      return const AdminPanelScreen();
+    }
+
+    if (AuthService.isCustomer ||
+        AuthService.isVendorOwner ||
+        AuthService.isVenueOwner) {
+      return const HomeScreen();
+    }
+
+    return null;
+  }
+
+  // ========================================================
+  // LOGIN AUTHENTICATION
+  // ========================================================
 
   Future<void> _login() async {
     if (_lockoutRemaining > 0 ||
@@ -269,13 +337,27 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    setState(() => _loginError = null);
+    setState(() {
+      _loginError = null;
+    });
 
-    if (!_formKey.currentState!.validate()) return;
+    if (_formKey.currentState?.validate() != true) {
+      return;
+    }
 
     if (_captchaId.isEmpty) {
       setState(() {
-        _loginError = 'Please refresh the CAPTCHA first.';
+        _loginError =
+            'Please refresh the CAPTCHA first.';
+      });
+
+      return;
+    }
+
+    if (_captchaController.text.trim().isEmpty) {
+      setState(() {
+        _loginError =
+            'Please enter the CAPTCHA code.';
       });
 
       return;
@@ -283,19 +365,63 @@ class _LoginScreenState extends State<LoginScreen> {
 
     FocusScope.of(context).unfocus();
 
-    setState(() => _loading = true);
+    final serverUrl = AuthService.baseUrl;
+
+    setState(() {
+      _loading = true;
+    });
 
     try {
+      // Authenticate using the existing backend.
+      // AuthService loads the verified account profile.
+
       await _auth.login(
         email: _emailController.text.trim(),
+
         password: _passwordController.text,
+
         captchaId: _captchaId,
+
         captchaAnswer: _captchaController.text
             .trim()
             .toUpperCase(),
       );
 
       if (!mounted) return;
+
+      // Prevent authentication using a changed server.
+
+      if (AuthService.baseUrl != serverUrl) {
+        await AuthService.logout();
+
+        throw Exception(
+          'Server connection changed. Please log in again.',
+        );
+      }
+
+      // ====================================================
+      // VERIFIED ROLE CHECK
+      // ====================================================
+
+      final destination = _getAuthorizedDestination();
+
+      if (destination == null) {
+        await AuthService.logout();
+
+        if (!mounted) return;
+
+        setState(() {
+          _loginError =
+              'Unable to verify your account permissions. '
+              'Please log in again.';
+        });
+
+        await _loadCaptcha();
+
+        return;
+      }
+
+      // Successful login.
 
       _lockoutTimer?.cancel();
 
@@ -306,14 +432,25 @@ class _LoginScreenState extends State<LoginScreen> {
         _loginError = null;
       });
 
-      Navigator.pushAndRemoveUntil(
-        context,
+      _passwordController.clear();
+      _captchaController.clear();
+
+      debugPrint(
+        'Login successful. '
+        'Account type: ${AuthService.roleDisplayName}',
+      );
+
+      if (!mounted) return;
+
+      // ====================================================
+      // ROLE-BASED NAVIGATION
+      // ====================================================
+
+      Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(
-          builder: (_) => AuthService.isAdmin
-              ? const AdminPanelScreen()
-              : const HomeScreen(),
+          builder: (_) => destination,
         ),
-        (_) => false,
+        (route) => false,
       );
     } catch (e) {
       if (!mounted) return;
@@ -323,9 +460,11 @@ class _LoginScreenState extends State<LoginScreen> {
         '',
       );
 
+      final lowerMessage = msg.toLowerCase();
+
       final isNotRegistered =
-          msg.toLowerCase().contains('not registered') ||
-          msg.toLowerCase().contains('sign up');
+          lowerMessage.contains('not registered') ||
+          lowerMessage.contains('sign up');
 
       setState(() {
         if (!isNotRegistered) {
@@ -337,17 +476,21 @@ class _LoginScreenState extends State<LoginScreen> {
 
       _handleLockoutFromMessage(msg);
 
+      // CAPTCHA is refreshed after each failed login.
+
       await _loadCaptcha();
     } finally {
       if (mounted) {
-        setState(() => _loading = false);
+        setState(() {
+          _loading = false;
+        });
       }
     }
   }
 
-  // ==========================================================
+  // ========================================================
   // NAVIGATION
-  // ==========================================================
+  // ========================================================
 
   void _backToWelcome() {
     if (_loading) return;
@@ -363,36 +506,48 @@ class _LoginScreenState extends State<LoginScreen> {
         MaterialPageRoute(
           builder: (_) => const WelcomeScreen(),
         ),
-        (_) => false,
+        (route) => false,
       );
     }
   }
 
-  void _openRegister() {
-    if (_loading) return;
+  Future<void> _openRegister() async {
+    if (_loading || _lockoutRemaining > 0) return;
 
-    Navigator.push(
-      context,
+    FocusScope.of(context).unfocus();
+
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => const RegisterScreen(),
       ),
     );
+
+    if (!mounted) return;
+
+    await _loadCaptcha();
   }
 
-  void _openForgotPassword() {
+  Future<void> _openForgotPassword() async {
     if (_loading) return;
 
-    Navigator.push(
-      context,
+    FocusScope.of(context).unfocus();
+
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => const ForgotPasswordScreen(),
       ),
     );
+
+    if (!mounted) return;
+
+    _passwordController.clear();
+
+    await _loadCaptcha();
   }
 
-  // ==========================================================
+  // ========================================================
   // INPUT FIELD DESIGN
-  // ==========================================================
+  // ========================================================
 
   InputDecoration _inputDecoration({
     required String label,
@@ -470,11 +625,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // FULL-SCREEN EMERALD GRADIENT
-  // NO OUTER MINT BACKGROUND
-  // NO COMPANY LOGO
-  // ==========================================================
+  // ========================================================
 
   @override
   Widget build(BuildContext context) {
@@ -483,7 +636,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
       child: Scaffold(
         backgroundColor: AppTheme.primaryDark,
-
         resizeToAvoidBottomInset: true,
 
         body: Container(
@@ -496,7 +648,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
           child: Stack(
             children: [
-              // Decorative background elements.
               Positioned(
                 top: -180,
                 right: -120,
@@ -521,7 +672,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
 
-              // Main responsive content.
               SafeArea(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -559,6 +709,10 @@ class _LoginScreenState extends State<LoginScreen> {
                                       physics:
                                           const ClampingScrollPhysics(),
 
+                                      keyboardDismissBehavior:
+                                          ScrollViewKeyboardDismissBehavior
+                                              .onDrag,
+
                                       child: ConstrainedBox(
                                         constraints:
                                             BoxConstraints(
@@ -569,7 +723,9 @@ class _LoginScreenState extends State<LoginScreen> {
                                         child: Center(
                                           child: _buildContent(
                                             isWide: isWide,
+
                                             compact: compact,
+
                                             availableHeight:
                                                 area.maxHeight,
                                           ),
@@ -594,9 +750,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
-  // DECORATIVE CIRCLES
-  // ==========================================================
+  // ========================================================
+  // DECORATIVE BACKGROUND CIRCLES
+  // ========================================================
 
   Widget _decorativeCircle(double size) {
     return Container(
@@ -619,9 +775,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
-  // WHITE BACK BUTTON
-  // ==========================================================
+  // ========================================================
+  // BACK BUTTON
+  // ========================================================
 
   Widget _buildBackButton() {
     return Align(
@@ -667,10 +823,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
-  // RESPONSIVE CONTENT
-  // NO EXTRA BACKGROUND PANEL
-  // ==========================================================
+  // ========================================================
+  // RESPONSIVE DESKTOP AND MOBILE CONTENT
+  // ========================================================
 
   Widget _buildContent({
     required bool isWide,
@@ -714,8 +869,6 @@ class _LoginScreenState extends State<LoginScreen> {
       );
     }
 
-    // Keep the mobile form compact.
-    // Hide the introductory hero on smaller screens.
     return ConstrainedBox(
       constraints: const BoxConstraints(
         maxWidth: 460,
@@ -745,9 +898,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
-  // DESKTOP HERO SECTION
-  // ==========================================================
+  // ========================================================
+  // ORIGINAL DESKTOP HERO
+  // ========================================================
 
   Widget _buildDesktopHero({
     required bool compact,
@@ -873,6 +1026,10 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  // ========================================================
+  // HERO FEATURE ROW
+  // ========================================================
+
   Widget _buildHeroFeature(
     IconData icon,
     String title,
@@ -941,9 +1098,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
-  // COMPACT MOBILE HERO
-  // ==========================================================
+  // ========================================================
+  // MOBILE HERO
+  // ========================================================
 
   Widget _buildMobileHero() {
     return const Padding(
@@ -1013,15 +1170,16 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // PREMIUM LOGIN CARD
-  // ==========================================================
+  // ========================================================
 
   Widget _buildLoginCard({
     required bool isMobile,
     required bool compact,
   }) {
     final isLocked = _lockoutRemaining > 0;
+
     final spacing = compact ? 9.0 : 12.0;
 
     return ConstrainedBox(
@@ -1033,9 +1191,7 @@ class _LoginScreenState extends State<LoginScreen> {
         width: double.infinity,
 
         padding: EdgeInsets.all(
-          isMobile
-              ? 20
-              : (compact ? 20 : 28),
+          isMobile ? 20 : (compact ? 20 : 28),
         ),
 
         decoration: BoxDecoration(
@@ -1073,7 +1229,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 SizedBox(height: spacing + 4),
 
-                // EMAIL FIELD
+                // EMAIL ADDRESS
+
                 TextFormField(
                   controller: _emailController,
 
@@ -1099,18 +1256,20 @@ class _LoginScreenState extends State<LoginScreen> {
 
                   decoration: _inputDecoration(
                     label: 'Email address',
+
                     hint: 'Enter your email',
+
                     prefixIcon:
                         Icons.alternate_email_rounded,
                   ),
 
-                  validator: (v) {
-                    if (v == null ||
-                        v.trim().isEmpty) {
+                  validator: (value) {
+                    if (value == null ||
+                        value.trim().isEmpty) {
                       return 'Please enter your email';
                     }
 
-                    if (!v.contains('@')) {
+                    if (!value.contains('@')) {
                       return 'Enter a valid email';
                     }
 
@@ -1121,6 +1280,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 SizedBox(height: spacing),
 
                 // PASSWORD FIELD
+
                 TextFormField(
                   controller: _passwordController,
 
@@ -1145,7 +1305,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
                   decoration: _inputDecoration(
                     label: 'Password',
+
                     hint: 'Enter your password',
+
                     prefixIcon:
                         Icons.lock_outline_rounded,
 
@@ -1172,8 +1334,9 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
 
-                  validator: (v) {
-                    if (v == null || v.isEmpty) {
+                  validator: (value) {
+                    if (value == null ||
+                        value.isEmpty) {
                       return 'Please enter your password';
                     }
 
@@ -1182,6 +1345,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
 
                 // ORIGINAL FORGOT PASSWORD CONDITION
+
                 if (_failedAttempts >= 2)
                   Align(
                     alignment: Alignment.centerRight,
@@ -1215,7 +1379,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
 
-                // ORIGINAL ERROR AND LOCKOUT MESSAGE
+                // LOGIN ERROR AND LOCKOUT MESSAGE
+
                 if (_loginError != null ||
                     isLocked) ...[
                   SizedBox(height: spacing),
@@ -1225,17 +1390,20 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 SizedBox(height: spacing + 2),
 
-                // ORIGINAL CAPTCHA
+                // CAPTCHA SECURITY
+
                 _buildCaptchaSection(),
 
                 const SizedBox(height: 4),
 
                 // REMEMBER DEVICE
+
                 _buildRememberDevice(),
 
                 const SizedBox(height: 6),
 
                 // LOGIN BUTTON
+
                 _buildLoginButton(isLocked),
 
                 SizedBox(height: spacing),
@@ -1244,7 +1412,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
                 const SizedBox(height: 8),
 
-                // REGISTER LINK
+                // REGISTRATION LINK
+
                 Wrap(
                   alignment: WrapAlignment.center,
 
@@ -1265,7 +1434,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
 
                     GestureDetector(
-                      onTap: _openRegister,
+                      onTap: _lockoutRemaining > 0 ? null : _openRegister,
 
                       child: const Text(
                         'Create an account',
@@ -1291,9 +1460,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
-  // CARD HEADER AND MOBILE SETTINGS
-  // ==========================================================
+  // ========================================================
+  // LOGIN CARD HEADER
+  // ========================================================
 
   Widget _buildLoginCardHeader() {
     return Row(
@@ -1347,10 +1516,12 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
 
-        // Mobile-only server connection settings.
+        // MOBILE SERVER CONNECTION SETTINGS
+
         if (!kIsWeb)
           Material(
             color: AppTheme.primaryLight,
+
             borderRadius: AppTheme.smallRadius,
 
             child: IconButton(
@@ -1371,9 +1542,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // ERROR AND LOCKOUT MESSAGE
-  // ==========================================================
+  // ========================================================
 
   Widget _buildErrorMessage(bool isLocked) {
     return AnimatedContainer(
@@ -1404,6 +1575,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 : Icons.error_outline_rounded,
 
             size: 17,
+
             color: AppTheme.danger,
           ),
 
@@ -1426,9 +1598,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
-  // ORIGINAL CAPTCHA WIDGET
-  // ==========================================================
+  // ========================================================
+  // CAPTCHA WIDGET
+  // ========================================================
 
   Widget _buildCaptchaSection() {
     return Column(
@@ -1465,17 +1637,23 @@ class _LoginScreenState extends State<LoginScreen> {
 
         CaptchaBox(
           controller: _captchaController,
+
           challenge: _captchaChallenge,
+
           isLoading: _captchaLoading,
+
           onRefresh: _loadCaptcha,
         ),
       ],
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // REMEMBER DEVICE
-  // ==========================================================
+  //
+  // Original UI preference retained.
+  // Session persistence is managed by AuthService.
+  // ========================================================
 
   Widget _buildRememberDevice() {
     return InkWell(
@@ -1506,9 +1684,9 @@ class _LoginScreenState extends State<LoginScreen> {
                     BorderRadius.circular(5),
               ),
 
-              onChanged: (val) {
+              onChanged: (value) {
                 setState(() {
-                  _rememberDevice = val ?? true;
+                  _rememberDevice = value ?? true;
                 });
               },
             ),
@@ -1531,15 +1709,16 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // LOGIN BUTTON
-  // ==========================================================
+  // ========================================================
 
   Widget _buildLoginButton(bool isLocked) {
     final isDisabled =
         _loading ||
         isLocked ||
-        _captchaLoading;
+        _captchaLoading ||
+        _captchaId.isEmpty;
 
     return SizedBox(
       height: 48,
@@ -1551,6 +1730,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
         style: ElevatedButton.styleFrom(
           backgroundColor: AppTheme.primary,
+
           foregroundColor: Colors.white,
 
           disabledBackgroundColor:
@@ -1617,9 +1797,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // SECURITY NOTE
-  // ==========================================================
+  // ========================================================
 
   Widget _buildSecurityNote() {
     return Container(
@@ -1630,6 +1810,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
       decoration: const BoxDecoration(
         color: AppTheme.primaryLight,
+
         borderRadius: AppTheme.smallRadius,
       ),
 
@@ -1667,7 +1848,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
 // ============================================================
 // SERVER CONNECTION SETTINGS DIALOG
-// ORIGINAL CONNECTION LOGIC RETAINED
 // ============================================================
 
 class _ServerSettingsDialog extends StatefulWidget {
@@ -1696,6 +1876,7 @@ class _ServerSettingsDialogState
   @override
   void dispose() {
     _ipController.dispose();
+
     _portController.dispose();
 
     super.dispose();
@@ -1709,9 +1890,37 @@ class _ServerSettingsDialogState
     }
   }
 
-  // ==========================================================
-  // ORIGINAL TEST AND SAVE SERVER CONNECTION
-  // ==========================================================
+  // ========================================================
+  // VALIDATE SERVER IP ADDRESS
+  // ========================================================
+
+  bool _isValidIpv4(String value) {
+    final parts = value.split('.');
+
+    if (parts.length != 4) {
+      return false;
+    }
+
+    for (final part in parts) {
+      if (!RegExp(r'^\d{1,3}$').hasMatch(part)) {
+        return false;
+      }
+
+      final number = int.tryParse(part);
+
+      if (number == null ||
+          number < 0 ||
+          number > 255) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // ========================================================
+  // TEST AND SAVE SERVER CONNECTION
+  // ========================================================
 
   Future<void> _connect({
     required bool save,
@@ -1724,11 +1933,23 @@ class _ServerSettingsDialogState
       _portController.text.trim(),
     );
 
+    if (!_isValidIpv4(ip)) {
+      setState(() {
+        _success = false;
+
+        _message =
+            'Enter a valid laptop IPv4 address.';
+      });
+
+      return;
+    }
+
     if (port == null ||
         port < 1 ||
         port > 65535) {
       setState(() {
         _success = false;
+
         _message = 'Enter a valid port number.';
       });
 
@@ -1749,7 +1970,9 @@ class _ServerSettingsDialogState
 
         if (!mounted) return;
 
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+        });
 
         Navigator.of(context).pop(true);
       } else {
@@ -1790,9 +2013,9 @@ class _ServerSettingsDialogState
     }
   }
 
-  // ==========================================================
+  // ========================================================
   // SERVER CONNECTION SETTINGS UI
-  // ==========================================================
+  // ========================================================
 
   @override
   Widget build(BuildContext context) {
@@ -1815,12 +2038,15 @@ class _ServerSettingsDialogState
 
               decoration: const BoxDecoration(
                 color: AppTheme.primaryLight,
+
                 borderRadius: AppTheme.smallRadius,
               ),
 
               child: const Icon(
                 Icons.dns_outlined,
+
                 color: AppTheme.primary,
+
                 size: 21,
               ),
             ),
@@ -1864,6 +2090,8 @@ class _ServerSettingsDialogState
 
               const SizedBox(height: 16),
 
+              // SERVER IP ADDRESS
+
               TextField(
                 controller: _ipController,
 
@@ -1892,6 +2120,8 @@ class _ServerSettingsDialogState
 
               const SizedBox(height: 12),
 
+              // SERVER PORT NUMBER
+
               TextField(
                 controller: _portController,
 
@@ -1913,6 +2143,8 @@ class _ServerSettingsDialogState
                 ),
               ),
 
+              // LOADING STATE
+
               if (_busy) ...[
                 const SizedBox(height: 14),
 
@@ -1931,6 +2163,8 @@ class _ServerSettingsDialogState
                   ),
                 ),
               ],
+
+              // CONNECTION RESULT
 
               if (_message != null) ...[
                 const SizedBox(height: 14),
@@ -1971,6 +2205,7 @@ class _ServerSettingsDialogState
 
                           style: TextStyle(
                             fontSize: 12,
+
                             height: 1.4,
 
                             fontWeight: FontWeight.w500,
@@ -1989,11 +2224,15 @@ class _ServerSettingsDialogState
           ),
         ),
 
+        // SERVER SETTINGS ACTIONS
+
         actions: [
           TextButton(
             onPressed: _busy
                 ? null
-                : () => Navigator.of(context).pop(false),
+                : () {
+                    Navigator.of(context).pop(false);
+                  },
 
             child: const Text('Cancel'),
           ),
@@ -2001,7 +2240,9 @@ class _ServerSettingsDialogState
           TextButton(
             onPressed: _busy
                 ? null
-                : () => _connect(save: false),
+                : () {
+                    _connect(save: false);
+                  },
 
             child: const Text('Test'),
           ),
@@ -2009,7 +2250,9 @@ class _ServerSettingsDialogState
           FilledButton(
             onPressed: _busy
                 ? null
-                : () => _connect(save: true),
+                : () {
+                    _connect(save: true);
+                  },
 
             style: FilledButton.styleFrom(
               backgroundColor: AppTheme.primary,

@@ -11,8 +11,26 @@ import 'package:venue_vendor_finder/features/venues/venue_detail_screen.dart';
 
 enum MapFilterType { all, venues, vendors }
 
+// ============================================================
+// MAP SCREEN
+//
+// Supports normal map browsing and direct navigation
+// from VendorDetailScreen and VenueDetailScreen.
+// ============================================================
+
 class MapScreen extends StatefulWidget {
-  const MapScreen({super.key});
+  final String? initialVendorId;
+  final String? initialVenueId;
+  final bool embeddedInHome;
+
+  const MapScreen({
+    super.key,
+    this.initialVendorId,
+    this.initialVenueId,
+    this.embeddedInHome = false,
+  }) : assert(
+          initialVendorId == null || initialVenueId == null,
+        );
 
   @override
   State<MapScreen> createState() => _MapScreenState();
@@ -33,6 +51,11 @@ class _MapScreenState extends State<MapScreen> {
   bool _mobileResultsExpanded = false;
   bool _mapReady = false;
 
+  // NEW: Direct map navigation state.
+
+  bool _initialFocusPending = true;
+  String? _initialFocusMessage;
+
   Venue? _selectedVenue;
   Vendor? _selectedVendor;
 
@@ -49,12 +72,62 @@ class _MapScreenState extends State<MapScreen> {
   static const Color _mutedColor = AppTheme.textMuted;
 
   // ==========================================================
+  // DIRECT NAVIGATION HELPERS
+  // ==========================================================
+
+  bool get _openedFromDetails =>
+      !widget.embeddedInHome &&
+      (widget.initialVendorId != null ||
+          widget.initialVenueId != null);
+
+  LatLng get _initialMapCenter {
+    final vendor = _selectedVendor;
+    final venue = _selectedVenue;
+
+    if (vendor != null) {
+      return LatLng(
+        vendor.latitude,
+        vendor.longitude,
+      );
+    }
+
+    if (venue != null) {
+      return LatLng(
+        venue.latitude,
+        venue.longitude,
+      );
+    }
+
+    return _defaultCenter;
+  }
+
+  double get _initialMapZoom =>
+      _selectedVendor != null ||
+              _selectedVenue != null
+          ? 15.0
+          : 10.5;
+
+  bool _hasValidCoordinates(
+    double latitude,
+    double longitude,
+  ) {
+    return latitude.isFinite &&
+        longitude.isFinite &&
+        latitude >= -90 &&
+        latitude <= 90 &&
+        longitude >= -180 &&
+        longitude <= 180 &&
+        !(latitude == 0 && longitude == 0);
+  }
+
+  // ==========================================================
   // INITIALIZATION AND RESOURCE CLEANUP
   // ==========================================================
 
   @override
   void initState() {
     super.initState();
+
     _dataFuture = _load();
   }
 
@@ -62,8 +135,13 @@ class _MapScreenState extends State<MapScreen> {
   void dispose() {
     _searchController.dispose();
     _mapController.dispose();
+
     super.dispose();
   }
+
+  // ==========================================================
+  // LOAD EXISTING APPROVED VENDORS AND VENUES
+  // ==========================================================
 
   Future<_MapData> _load() async {
     final service = LocalDataService();
@@ -71,10 +149,76 @@ class _MapScreenState extends State<MapScreen> {
     final vendors = await service.loadVendors();
     final venues = await service.loadVenues();
 
+    // NEW: Automatically select the requested establishment
+    // before rendering the interactive map.
+
+    if (mounted && _initialFocusPending) {
+      _initialFocusPending = false;
+
+      _applyInitialFocus(
+        vendors: vendors,
+        venues: venues,
+      );
+    }
+
     return _MapData(
       vendors: vendors,
       venues: venues,
     );
+  }
+
+  // ==========================================================
+  // AUTOMATIC FOCUS FROM VIEW IN MAP BUTTON
+  // ==========================================================
+
+  void _applyInitialFocus({
+    required List<Vendor> vendors,
+    required List<Venue> venues,
+  }) {
+    final vendorId = widget.initialVendorId;
+    final venueId = widget.initialVenueId;
+
+    if (vendorId != null) {
+      for (final vendor in vendors) {
+        if (vendor.id == vendorId &&
+            _hasValidCoordinates(
+              vendor.latitude,
+              vendor.longitude,
+            )) {
+          _selectedVendor = vendor;
+          _selectedVenue = null;
+
+          _activeFilter = MapFilterType.vendors;
+
+          _mobileResultsExpanded = false;
+
+          return;
+        }
+      }
+
+      _initialFocusMessage =
+          'This vendor is no longer available on the map.';
+    } else if (venueId != null) {
+      for (final venue in venues) {
+        if (venue.id == venueId &&
+            _hasValidCoordinates(
+              venue.latitude,
+              venue.longitude,
+            )) {
+          _selectedVenue = venue;
+          _selectedVendor = null;
+
+          _activeFilter = MapFilterType.venues;
+
+          _mobileResultsExpanded = false;
+
+          return;
+        }
+      }
+
+      _initialFocusMessage =
+          'This venue is no longer available on the map.';
+    }
   }
 
   // ==========================================================
@@ -88,10 +232,28 @@ class _MapScreenState extends State<MapScreen> {
       _mapKey.currentContext != null;
 
   void _onMapReady() {
-    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _mapKey.currentContext == null) {
+        return;
+      }
 
-    setState(() {
-      _mapReady = true;
+      setState(() {
+        _mapReady = true;
+      });
+
+      final message = _initialFocusMessage;
+
+      if (message != null) {
+        _initialFocusMessage = null;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(message),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     });
   }
 
@@ -129,9 +291,12 @@ class _MapScreenState extends State<MapScreen> {
     setState(() {
       _isRefreshing = true;
       _mapReady = false;
+
       _selectedVenue = null;
       _selectedVendor = null;
+
       _mobileResultsExpanded = false;
+
       _dataFuture = future;
     });
 
@@ -165,11 +330,21 @@ class _MapScreenState extends State<MapScreen> {
   void _selectVenue(Venue v) {
     if (!_canControlMap) return;
 
+    if (!_hasValidCoordinates(
+      v.latitude,
+      v.longitude,
+    )) {
+      _showUnavailableLocation();
+
+      return;
+    }
+
     FocusScope.of(context).unfocus();
 
     setState(() {
       _selectedVenue = v;
       _selectedVendor = null;
+
       _mobileResultsExpanded = false;
     });
 
@@ -182,17 +357,40 @@ class _MapScreenState extends State<MapScreen> {
   void _selectVendor(Vendor v) {
     if (!_canControlMap) return;
 
+    if (!_hasValidCoordinates(
+      v.latitude,
+      v.longitude,
+    )) {
+      _showUnavailableLocation();
+
+      return;
+    }
+
     FocusScope.of(context).unfocus();
 
     setState(() {
       _selectedVendor = v;
       _selectedVenue = null;
+
       _mobileResultsExpanded = false;
     });
 
     _moveMap(
       LatLng(v.latitude, v.longitude),
       13.5,
+    );
+  }
+
+  void _showUnavailableLocation() {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Map coordinates are unavailable for this listing.',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
@@ -213,6 +411,7 @@ class _MapScreenState extends State<MapScreen> {
     setState(() {
       _selectedVenue = null;
       _selectedVendor = null;
+
       _mobileResultsExpanded = false;
     });
   }
@@ -227,6 +426,7 @@ class _MapScreenState extends State<MapScreen> {
   }) {
     setState(() {
       _searchQuery = value;
+
       _selectedVenue = null;
       _selectedVendor = null;
 
@@ -236,7 +436,9 @@ class _MapScreenState extends State<MapScreen> {
     });
   }
 
-  void _clearSearch({required bool mobile}) {
+  void _clearSearch({
+    required bool mobile,
+  }) {
     _searchController.clear();
 
     _updateSearch(
@@ -292,10 +494,14 @@ class _MapScreenState extends State<MapScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.background,
+
       resizeToAvoidBottomInset: true,
 
       appBar: AppBar(
-        automaticallyImplyLeading: false,
+        // NEW: Show Back button when opened from details.
+
+        automaticallyImplyLeading: _openedFromDetails,
+
         backgroundColor: AppTheme.surface,
         foregroundColor: AppTheme.primary,
         surfaceTintColor: Colors.transparent,
@@ -322,17 +528,15 @@ class _MapScreenState extends State<MapScreen> {
 
             const SizedBox(width: 10),
 
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
-
                 children: [
-                  Text(
+                  const Text(
                     'Caraga Geotag Explorer',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-
                     style: TextStyle(
                       color: _textColor,
                       fontSize: 15,
@@ -340,14 +544,17 @@ class _MapScreenState extends State<MapScreen> {
                     ),
                   ),
 
-                  SizedBox(height: 4),
+                  const SizedBox(height: 4),
 
                   Text(
-                    'Discover venues and local vendors',
+                    _openedFromDetails
+                        ? 'Explore the selected location'
+                        : 'Discover venues and local vendors',
+
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
 
-                    style: TextStyle(
+                    style: const TextStyle(
                       color: _mutedColor,
                       fontSize: 10.5,
                     ),
@@ -370,7 +577,6 @@ class _MapScreenState extends State<MapScreen> {
                 ? const SizedBox(
                     width: 18,
                     height: 18,
-
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
                       color: AppTheme.primary,
@@ -400,7 +606,6 @@ class _MapScreenState extends State<MapScreen> {
 
         bottom: const PreferredSize(
           preferredSize: Size.fromHeight(1),
-
           child: Divider(
             height: 1,
             color: _borderColor,
@@ -426,7 +631,9 @@ class _MapScreenState extends State<MapScreen> {
           }
 
           final data = snapshot.data!;
-          final query = _searchQuery.trim().toLowerCase();
+
+          final query =
+              _searchQuery.trim().toLowerCase();
 
           final matchedVenues = data.venues.where((v) {
             return _matchesSearch(
@@ -466,8 +673,8 @@ class _MapScreenState extends State<MapScreen> {
               final width = constraints.maxWidth;
               final height = constraints.maxHeight;
 
-              // Prevent rendering the map with extremely
-              // small or unavailable viewport dimensions.
+              // Prevent rendering on unavailable dimensions.
+
               if (!width.isFinite ||
                   !height.isFinite ||
                   width < 120 ||
@@ -475,17 +682,19 @@ class _MapScreenState extends State<MapScreen> {
                 return const SizedBox.shrink();
               }
 
-              final isWide = width >= 900 && height >= 200;
+              final isWide =
+                  width >= 900 && height >= 200;
 
               final keyboardVisible =
                   MediaQuery.viewInsetsOf(context).bottom > 0;
 
               return Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                crossAxisAlignment:
+                    CrossAxisAlignment.stretch,
 
                 children: [
-                  // Keep a consistent widget position when
-                  // resizing from desktop to mobile.
+                  // DESKTOP SIDEBAR
+
                   SizedBox(
                     width: isWide ? 380 : 0,
 
@@ -497,6 +706,8 @@ class _MapScreenState extends State<MapScreen> {
                         : null,
                   ),
 
+                  // RESPONSIVE INTERACTIVE MAP
+
                   Expanded(
                     key: const ValueKey('map_workspace'),
 
@@ -504,12 +715,23 @@ class _MapScreenState extends State<MapScreen> {
                       builder: (context, mapConstraints) {
                         return _buildMapWorkspace(
                           isWide: isWide,
+
                           keyboardVisible: keyboardVisible,
-                          availableHeight: mapConstraints.maxHeight,
-                          displayedVenues: displayedVenues,
-                          displayedVendors: displayedVendors,
-                          totalVenueCount: matchedVenues.length,
-                          totalVendorCount: matchedVendors.length,
+
+                          availableHeight:
+                              mapConstraints.maxHeight,
+
+                          displayedVenues:
+                              displayedVenues,
+
+                          displayedVendors:
+                              displayedVendors,
+
+                          totalVenueCount:
+                              matchedVenues.length,
+
+                          totalVendorCount:
+                              matchedVendors.length,
                         );
                       },
                     ),
@@ -558,15 +780,20 @@ class _MapScreenState extends State<MapScreen> {
       children: [
         // ====================================================
         // ORIGINAL INTERACTIVE MAP
+        //
+        // NEW: Center on selected establishment automatically.
         // ====================================================
 
         FlutterMap(
           key: _mapKey,
+
           mapController: _mapController,
 
           options: MapOptions(
-            initialCenter: _defaultCenter,
-            initialZoom: 10.5,
+            initialCenter: _initialMapCenter,
+
+            initialZoom: _initialMapZoom,
+
             minZoom: 8.0,
             maxZoom: 18.0,
 
@@ -574,6 +801,8 @@ class _MapScreenState extends State<MapScreen> {
           ),
 
           children: [
+            // ORIGINAL CARTO MAP TILES
+
             TileLayer(
               urlTemplate:
                   'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=cb1_54pd_1_ac008f6dcbacfdb3575f73c1',
@@ -592,15 +821,33 @@ class _MapScreenState extends State<MapScreen> {
                   'com.example.venue_vendor_finder',
             ),
 
+            // ORIGINAL MAP MARKERS
+            // Skip missing or invalid coordinates.
+
             MarkerLayer(
               markers: [
-                ...displayedVenues.map(_buildVenueMarker),
-                ...displayedVendors.map(_buildVendorMarker),
+                ...displayedVenues
+                    .where(
+                      (v) => _hasValidCoordinates(
+                        v.latitude,
+                        v.longitude,
+                      ),
+                    )
+                    .map(_buildVenueMarker),
+
+                ...displayedVendors
+                    .where(
+                      (v) => _hasValidCoordinates(
+                        v.latitude,
+                        v.longitude,
+                      ),
+                    )
+                    .map(_buildVendorMarker),
               ],
             ),
 
-            // Simple and permanently visible attribution.
-            // Avoid unnecessary expandable attribution UI.
+            // MAP ATTRIBUTION
+
             const SimpleAttributionWidget(
               source: Text(
                 'OpenStreetMap contributors | CARTO',
@@ -648,11 +895,12 @@ class _MapScreenState extends State<MapScreen> {
           Positioned(
             right: 12,
             bottom: 36,
+
             child: _buildMapActions(),
           ),
 
         // ====================================================
-        // SAFE RESPONSIVE POPUPS
+        // SELECTED VENUE OR VENDOR INFORMATION POPUP
         // ====================================================
 
         if (showPopup &&
@@ -661,7 +909,9 @@ class _MapScreenState extends State<MapScreen> {
                 _selectedVendor != null))
           Positioned(
             left: 12,
+
             right: showActions ? 72 : 12,
+
             bottom: 36,
 
             child: Align(
@@ -675,8 +925,12 @@ class _MapScreenState extends State<MapScreen> {
 
                 child: SingleChildScrollView(
                   child: _selectedVenue != null
-                      ? _buildVenueCardPopup(_selectedVenue!)
-                      : _buildVendorCardPopup(_selectedVendor!),
+                      ? _buildVenueCardPopup(
+                          _selectedVenue!,
+                        )
+                      : _buildVendorCardPopup(
+                          _selectedVendor!,
+                        ),
                 ),
               ),
             ),
@@ -694,9 +948,13 @@ class _MapScreenState extends State<MapScreen> {
 
             child: _buildMobileControls(
               filteredVenues: displayedVenues,
+
               filteredVendors: displayedVendors,
+
               totalVenueCount: totalVenueCount,
+
               totalVendorCount: totalVendorCount,
+
               availableHeight: availableHeight,
             ),
           ),
@@ -720,14 +978,15 @@ class _MapScreenState extends State<MapScreen> {
 
     final showFilters = availableHeight >= 180;
 
-    // All calculated heights are non-negative.
-    final maxPanelHeight = (availableHeight - 24)
-        .clamp(0.0, 450.0)
-        .toDouble();
+    final maxPanelHeight =
+        (availableHeight - 24)
+            .clamp(0.0, 450.0)
+            .toDouble();
 
-    final resultsHeight = (
-      maxPanelHeight - (showFilters ? 122.0 : 66.0)
-    ).clamp(0.0, 270.0).toDouble();
+    final resultsHeight =
+        (maxPanelHeight - (showFilters ? 122.0 : 66.0))
+            .clamp(0.0, 270.0)
+            .toDouble();
 
     if (maxPanelHeight < 60) {
       return const SizedBox.shrink();
@@ -741,13 +1000,17 @@ class _MapScreenState extends State<MapScreen> {
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+
           crossAxisAlignment: CrossAxisAlignment.stretch,
 
           children: [
             Material(
               color: AppTheme.surface,
+
               elevation: 2,
+
               shadowColor: const Color(0x22000000),
+
               borderRadius: AppTheme.mediumRadius,
 
               child: Padding(
@@ -795,6 +1058,8 @@ class _MapScreenState extends State<MapScreen> {
               ),
             ),
 
+            // MOBILE FILTERS
+
             if (showFilters) ...[
               const SizedBox(height: 8),
 
@@ -806,14 +1071,15 @@ class _MapScreenState extends State<MapScreen> {
 
                   child: _buildFilterBar(
                     totalVenueCount: totalVenueCount,
+
                     totalVendorCount: totalVendorCount,
                   ),
                 ),
               ),
             ],
 
-            // Only show the results panel when there
-            // is sufficient vertical space.
+            // MOBILE SEARCH RESULTS
+
             if (_mobileResultsExpanded &&
                 resultsHeight >= 100) ...[
               const SizedBox(height: 8),
@@ -823,10 +1089,13 @@ class _MapScreenState extends State<MapScreen> {
 
                 child: Material(
                   color: AppTheme.surface,
+
                   elevation: 3,
+
                   shadowColor: const Color(0x22000000),
 
                   borderRadius: AppTheme.mediumRadius,
+
                   clipBehavior: Clip.antiAlias,
 
                   child: Column(
@@ -853,12 +1122,18 @@ class _MapScreenState extends State<MapScreen> {
                               Expanded(
                                 child: Text(
                                   '$resultCount Search Results',
+
                                   maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+
+                                  overflow:
+                                      TextOverflow.ellipsis,
 
                                   style: const TextStyle(
                                     fontSize: 12,
-                                    fontWeight: FontWeight.w800,
+
+                                    fontWeight:
+                                        FontWeight.w800,
+
                                     color: _textColor,
                                   ),
                                 ),
@@ -866,7 +1141,9 @@ class _MapScreenState extends State<MapScreen> {
 
                               IconButton(
                                 tooltip: 'Close results',
-                                onPressed: _toggleMobileResults,
+
+                                onPressed:
+                                    _toggleMobileResults,
 
                                 icon: const Icon(
                                   Icons.close_rounded,
@@ -886,8 +1163,11 @@ class _MapScreenState extends State<MapScreen> {
 
                       Expanded(
                         child: _buildResultsList(
-                          filteredVenues: filteredVenues,
-                          filteredVendors: filteredVendors,
+                          filteredVenues:
+                              filteredVenues,
+
+                          filteredVendors:
+                              filteredVendors,
                         ),
                       ),
                     ],
@@ -910,6 +1190,7 @@ class _MapScreenState extends State<MapScreen> {
   }) {
     return TextField(
       controller: _searchController,
+
       textInputAction: TextInputAction.search,
 
       style: TextStyle(
@@ -921,6 +1202,7 @@ class _MapScreenState extends State<MapScreen> {
         if (mobile && !_mobileResultsExpanded) {
           setState(() {
             _mobileResultsExpanded = true;
+
             _selectedVenue = null;
             _selectedVendor = null;
           });
@@ -969,13 +1251,17 @@ class _MapScreenState extends State<MapScreen> {
                 ),
 
                 onPressed: () {
-                  _clearSearch(mobile: mobile);
+                  _clearSearch(
+                    mobile: mobile,
+                  );
                 },
               )
             : null,
 
         filled: true,
+
         fillColor: AppTheme.surfaceSoft,
+
         isDense: true,
 
         contentPadding: const EdgeInsets.symmetric(
@@ -985,6 +1271,7 @@ class _MapScreenState extends State<MapScreen> {
 
         border: const OutlineInputBorder(
           borderRadius: AppTheme.mediumRadius,
+
           borderSide: BorderSide(
             color: _borderColor,
           ),
@@ -992,6 +1279,7 @@ class _MapScreenState extends State<MapScreen> {
 
         enabledBorder: const OutlineInputBorder(
           borderRadius: AppTheme.mediumRadius,
+
           borderSide: BorderSide(
             color: _borderColor,
           ),
@@ -1036,7 +1324,8 @@ class _MapScreenState extends State<MapScreen> {
             ),
 
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment:
+                  CrossAxisAlignment.start,
 
               children: [
                 const Text(
@@ -1076,7 +1365,9 @@ class _MapScreenState extends State<MapScreen> {
 
                 const SizedBox(height: 12),
 
-                _buildSearchField(mobile: false),
+                _buildSearchField(
+                  mobile: false,
+                ),
               ],
             ),
           ),
@@ -1089,6 +1380,7 @@ class _MapScreenState extends State<MapScreen> {
           Expanded(
             child: _buildResultsList(
               filteredVenues: filteredVenues,
+
               filteredVendors: filteredVendors,
             ),
           ),
@@ -1113,6 +1405,7 @@ class _MapScreenState extends State<MapScreen> {
 
           child: Text(
             'No matching venues or vendors found.',
+
             textAlign: TextAlign.center,
 
             style: TextStyle(
@@ -1126,7 +1419,10 @@ class _MapScreenState extends State<MapScreen> {
 
     return ListView(
       primary: false,
-      padding: const EdgeInsets.symmetric(vertical: 6),
+
+      padding: const EdgeInsets.symmetric(
+        vertical: 6,
+      ),
 
       keyboardDismissBehavior:
           ScrollViewKeyboardDismissBehavior.onDrag,
@@ -1137,7 +1433,9 @@ class _MapScreenState extends State<MapScreen> {
             'VENUES & RESORTS (${filteredVenues.length})',
           ),
 
-          ...filteredVenues.map(_buildVenueListTile),
+          ...filteredVenues.map(
+            _buildVenueListTile,
+          ),
         ],
 
         if (filteredVendors.isNotEmpty) ...[
@@ -1146,7 +1444,9 @@ class _MapScreenState extends State<MapScreen> {
             '(${filteredVendors.length})',
           ),
 
-          ...filteredVendors.map(_buildVendorListTile),
+          ...filteredVendors.map(
+            _buildVendorListTile,
+          ),
         ],
       ],
     );
@@ -1182,14 +1482,18 @@ class _MapScreenState extends State<MapScreen> {
     required int totalVenueCount,
     required int totalVendorCount,
   }) {
-    final totalCount = totalVenueCount + totalVendorCount;
+    final totalCount =
+        totalVenueCount + totalVendorCount;
 
     return Material(
       color: AppTheme.surface,
+
       elevation: 2,
+
       shadowColor: const Color(0x18000000),
 
       borderRadius: AppTheme.mediumRadius,
+
       clipBehavior: Clip.antiAlias,
 
       child: Padding(
@@ -1201,11 +1505,14 @@ class _MapScreenState extends State<MapScreen> {
           children: [
             _buildFilterChip(
               label: 'All ($totalCount)',
+
               isSelected:
                   _activeFilter == MapFilterType.all,
 
               onTap: () {
-                _changeFilter(MapFilterType.all);
+                _changeFilter(
+                  MapFilterType.all,
+                );
               },
             ),
 
@@ -1213,13 +1520,16 @@ class _MapScreenState extends State<MapScreen> {
 
             _buildFilterChip(
               label: 'Venues ($totalVenueCount)',
+
               icon: Icons.apartment_rounded,
 
               isSelected:
                   _activeFilter == MapFilterType.venues,
 
               onTap: () {
-                _changeFilter(MapFilterType.venues);
+                _changeFilter(
+                  MapFilterType.venues,
+                );
               },
             ),
 
@@ -1227,13 +1537,16 @@ class _MapScreenState extends State<MapScreen> {
 
             _buildFilterChip(
               label: 'Vendors ($totalVendorCount)',
+
               icon: Icons.storefront_rounded,
 
               isSelected:
                   _activeFilter == MapFilterType.vendors,
 
               onTap: () {
-                _changeFilter(MapFilterType.vendors);
+                _changeFilter(
+                  MapFilterType.vendors,
+                );
               },
             ),
           ],
@@ -1241,6 +1554,10 @@ class _MapScreenState extends State<MapScreen> {
       ),
     );
   }
+
+  // ==========================================================
+  // FILTER CHIP
+  // ==========================================================
 
   Widget _buildFilterChip({
     required String label,
@@ -1261,6 +1578,7 @@ class _MapScreenState extends State<MapScreen> {
 
       child: InkWell(
         onTap: onTap,
+
         borderRadius: AppTheme.smallRadius,
 
         child: Padding(
@@ -1306,11 +1624,17 @@ class _MapScreenState extends State<MapScreen> {
   Marker _buildVenueMarker(Venue v) {
     return _buildMarker(
       latitude: v.latitude,
+
       longitude: v.longitude,
+
       color: _venueColor,
+
       icon: Icons.villa_rounded,
+
       iconSize: 20,
+
       isSelected: _selectedVenue?.id == v.id,
+
       onTap: () => _selectVenue(v),
     );
   }
@@ -1318,14 +1642,24 @@ class _MapScreenState extends State<MapScreen> {
   Marker _buildVendorMarker(Vendor v) {
     return _buildMarker(
       latitude: v.latitude,
+
       longitude: v.longitude,
+
       color: _vendorColor,
+
       icon: Icons.storefront_rounded,
+
       iconSize: 19,
+
       isSelected: _selectedVendor?.id == v.id,
+
       onTap: () => _selectVendor(v),
     );
   }
+
+  // ==========================================================
+  // CUSTOM ANIMATED MAP MARKER
+  // ==========================================================
 
   Marker _buildMarker({
     required double latitude,
@@ -1337,19 +1671,26 @@ class _MapScreenState extends State<MapScreen> {
     required VoidCallback onTap,
   }) {
     return Marker(
-      point: LatLng(latitude, longitude),
+      point: LatLng(
+        latitude,
+        longitude,
+      ),
 
       width: isSelected ? 48 : 40,
+
       height: isSelected ? 48 : 40,
 
       child: GestureDetector(
         onTap: onTap,
 
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
+          duration: const Duration(
+            milliseconds: 180,
+          ),
 
           decoration: BoxDecoration(
             color: color,
+
             shape: BoxShape.circle,
 
             border: Border.all(
@@ -1388,10 +1729,15 @@ class _MapScreenState extends State<MapScreen> {
   Widget _buildVenueListTile(Venue v) {
     return _buildListingTile(
       title: v.name,
+
       subtitle: '${v.city} • Cap: ${v.capacity} pax',
+
       icon: Icons.villa_outlined,
+
       color: _venueColor,
+
       isSelected: _selectedVenue?.id == v.id,
+
       onTap: () => _selectVenue(v),
     );
   }
@@ -1399,19 +1745,21 @@ class _MapScreenState extends State<MapScreen> {
   Widget _buildVendorListTile(Vendor v) {
     return _buildListingTile(
       title: v.businessName,
+
       subtitle: '${v.city} • ${v.category}',
+
       icon: Icons.storefront_outlined,
+
       color: _vendorColor,
+
       isSelected: _selectedVendor?.id == v.id,
+
       onTap: () => _selectVendor(v),
     );
   }
 
   // ==========================================================
-  // IMPORTANT FIX:
-  //
-  // ListTile now has its own Material ancestor.
-  // Selected background and ink effects are painted correctly.
+  // LIST TILE WITH MATERIAL ANCESTOR
   // ==========================================================
 
   Widget _buildListingTile({
@@ -1434,6 +1782,7 @@ class _MapScreenState extends State<MapScreen> {
             : AppTheme.surface,
 
         borderRadius: AppTheme.smallRadius,
+
         clipBehavior: Clip.antiAlias,
 
         child: ListTile(
@@ -1449,7 +1798,10 @@ class _MapScreenState extends State<MapScreen> {
             height: 38,
 
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.12),
+              color: color.withValues(
+                alpha: 0.12,
+              ),
+
               borderRadius: AppTheme.smallRadius,
             ),
 
@@ -1462,7 +1814,9 @@ class _MapScreenState extends State<MapScreen> {
 
           title: Text(
             title,
+
             maxLines: 2,
+
             overflow: TextOverflow.ellipsis,
 
             style: TextStyle(
@@ -1477,7 +1831,9 @@ class _MapScreenState extends State<MapScreen> {
 
           subtitle: Text(
             subtitle,
+
             maxLines: 2,
+
             overflow: TextOverflow.ellipsis,
 
             style: const TextStyle(
@@ -1500,15 +1856,21 @@ class _MapScreenState extends State<MapScreen> {
 
   // ==========================================================
   // VENUE POPUP
+  //
+  // Listed in Caraga means directory inclusion only.
+  // It does not represent official accreditation.
   // ==========================================================
 
   Widget _buildVenueCardPopup(Venue v) {
     return _buildPopupCard(
-      badgeText: 'Accredited Venue',
-      badgeIcon: Icons.verified_rounded,
+      badgeText: 'Listed in Caraga',
+
+      badgeIcon: Icons.villa_outlined,
+
       badgeColor: _venueColor,
 
       title: v.name,
+
       location: '${v.city}, ${v.province}',
 
       extraInfo: 'Cap: ${v.capacity} pax',
@@ -1518,12 +1880,26 @@ class _MapScreenState extends State<MapScreen> {
           : 'Standard Rates',
 
       buttonText: 'View Details',
+
       buttonColor: AppTheme.primary,
 
       onPressed: () {
+        // If this map was opened from the same venue profile,
+        // return to that profile instead of opening a duplicate.
+
+        if (!widget.embeddedInHome &&
+            widget.initialVenueId == v.id &&
+            Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+
+          return;
+        }
+
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => VenueDetailScreen(venue: v),
+            builder: (_) => VenueDetailScreen(
+              venue: v,
+            ),
           ),
         );
       },
@@ -1537,19 +1913,36 @@ class _MapScreenState extends State<MapScreen> {
   Widget _buildVendorCardPopup(Vendor v) {
     return _buildPopupCard(
       badgeText: v.category,
+
       badgeIcon: Icons.storefront_rounded,
+
       badgeColor: _vendorColor,
 
       title: v.businessName,
+
       location: '${v.city}, ${v.province}',
 
       buttonText: 'View Profile',
+
       buttonColor: AppTheme.primary,
 
       onPressed: () {
+        // If this map was opened from the same vendor profile,
+        // return to that profile instead of opening a duplicate.
+
+        if (!widget.embeddedInHome &&
+            widget.initialVendorId == v.id &&
+            Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+
+          return;
+        }
+
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => VendorDetailScreen(vendor: v),
+            builder: (_) => VendorDetailScreen(
+              vendor: v,
+            ),
           ),
         );
       },
@@ -1574,10 +1967,13 @@ class _MapScreenState extends State<MapScreen> {
   }) {
     return Material(
       color: AppTheme.surface,
+
       elevation: 4,
+
       shadowColor: const Color(0x33000000),
 
       borderRadius: AppTheme.largeRadius,
+
       clipBehavior: Clip.antiAlias,
 
       child: Padding(
@@ -1585,9 +1981,12 @@ class _MapScreenState extends State<MapScreen> {
 
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+
           mainAxisSize: MainAxisSize.min,
 
           children: [
+            // POPUP BADGE AND CLOSE BUTTON
+
             Row(
               children: [
                 Expanded(
@@ -1623,13 +2022,18 @@ class _MapScreenState extends State<MapScreen> {
                           Flexible(
                             child: Text(
                               badgeText,
+
                               maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+
+                              overflow:
+                                  TextOverflow.ellipsis,
 
                               style: TextStyle(
                                 color: badgeColor,
                                 fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
+
+                                fontWeight:
+                                    FontWeight.w700,
                               ),
                             ),
                           ),
@@ -1641,6 +2045,7 @@ class _MapScreenState extends State<MapScreen> {
 
                 IconButton(
                   tooltip: 'Close details',
+
                   onPressed: _clearSelection,
 
                   icon: const Icon(
@@ -1653,6 +2058,8 @@ class _MapScreenState extends State<MapScreen> {
             ),
 
             const SizedBox(height: 4),
+
+            // SELECTED ESTABLISHMENT NAME
 
             Text(
               title,
@@ -1667,8 +2074,11 @@ class _MapScreenState extends State<MapScreen> {
 
             const SizedBox(height: 7),
 
+            // ESTABLISHMENT LOCATION
+
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment:
+                  CrossAxisAlignment.start,
 
               children: [
                 const Icon(
@@ -1692,6 +2102,8 @@ class _MapScreenState extends State<MapScreen> {
               ],
             ),
 
+            // VENUE CAPACITY
+
             if (extraInfo != null) ...[
               const SizedBox(height: 7),
 
@@ -1705,6 +2117,8 @@ class _MapScreenState extends State<MapScreen> {
                 ),
               ),
             ],
+
+            // VENUE RENTAL PRICE
 
             if (price != null) ...[
               const SizedBox(height: 10),
@@ -1722,12 +2136,16 @@ class _MapScreenState extends State<MapScreen> {
 
             const SizedBox(height: 12),
 
+            // OPEN VENDOR OR VENUE DETAILS
+
             ElevatedButton(
               onPressed: onPressed,
 
               style: ElevatedButton.styleFrom(
                 backgroundColor: buttonColor,
+
                 foregroundColor: Colors.white,
+
                 elevation: 0,
 
                 padding: const EdgeInsets.symmetric(
@@ -1741,12 +2159,14 @@ class _MapScreenState extends State<MapScreen> {
               ),
 
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisAlignment:
+                    MainAxisAlignment.center,
 
                 children: [
                   Flexible(
                     child: Text(
                       buttonText,
+
                       textAlign: TextAlign.center,
 
                       style: const TextStyle(
@@ -1782,7 +2202,9 @@ class _MapScreenState extends State<MapScreen> {
       children: [
         _buildMapActionButton(
           icon: Icons.refresh_rounded,
+
           tooltip: 'Refresh Pins',
+
           onPressed: _refreshMapData,
         ),
 
@@ -1790,7 +2212,9 @@ class _MapScreenState extends State<MapScreen> {
 
         _buildMapActionButton(
           icon: Icons.add_rounded,
+
           tooltip: 'Zoom In',
+
           onPressed: () => _changeZoom(1),
         ),
 
@@ -1798,7 +2222,9 @@ class _MapScreenState extends State<MapScreen> {
 
         _buildMapActionButton(
           icon: Icons.remove_rounded,
+
           tooltip: 'Zoom Out',
+
           onPressed: () => _changeZoom(-1),
         ),
 
@@ -1806,7 +2232,9 @@ class _MapScreenState extends State<MapScreen> {
 
         _buildMapActionButton(
           icon: Icons.navigation_rounded,
+
           tooltip: 'Center Cabadbaran Hub',
+
           onPressed: _centerMap,
         ),
       ],
@@ -1820,7 +2248,9 @@ class _MapScreenState extends State<MapScreen> {
   }) {
     return Material(
       color: AppTheme.surface,
+
       elevation: 2,
+
       shadowColor: const Color(0x22000000),
 
       borderRadius: AppTheme.smallRadius,
@@ -1831,7 +2261,10 @@ class _MapScreenState extends State<MapScreen> {
 
         child: IconButton(
           tooltip: tooltip,
-          onPressed: onPressed,
+
+          onPressed: _isRefreshing
+              ? null
+              : onPressed,
 
           icon: Icon(
             icon,
@@ -1858,7 +2291,9 @@ class _MapScreenState extends State<MapScreen> {
           children: [
             const Icon(
               Icons.error_outline_rounded,
+
               color: AppTheme.danger,
+
               size: 44,
             ),
 
@@ -1878,6 +2313,7 @@ class _MapScreenState extends State<MapScreen> {
 
             Text(
               '${error ?? "Unknown error"}',
+
               textAlign: TextAlign.center,
 
               style: const TextStyle(
@@ -1918,6 +2354,7 @@ class _MapScreenState extends State<MapScreen> {
 
 class _MapData {
   final List<Vendor> vendors;
+
   final List<Venue> venues;
 
   _MapData({

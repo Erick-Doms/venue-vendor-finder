@@ -27,7 +27,11 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Review, User, Vendor, Venue
-from app.routers.auth_routes import get_current_user, require_admin
+
+from app.routers.auth_routes import (
+    get_current_user,
+    require_admin,
+)
 
 
 router = APIRouter(tags=["data"])
@@ -44,10 +48,61 @@ ALLOWED_IMAGE_EXTS = {
     ".webp",
 }
 
+ROLE_CUSTOMER = "user"
+ROLE_VENDOR_OWNER = "vendor_owner"
+ROLE_VENUE_OWNER = "venue_owner"
+ROLE_ADMIN = "admin"
 
-# ==========================================
-# DYNAMIC AND PORTABLE IMAGE PATHS
-# ==========================================
+
+# ==========================================================
+# ROLE-BASED ACCESS CONTROL
+# ==========================================================
+
+def require_vendor_owner(
+    current_user: User = Depends(get_current_user),
+) -> User:
+
+    if current_user.role != ROLE_VENDOR_OWNER:
+        raise HTTPException(
+            status_code=403,
+            detail="Vendor Owner access required",
+        )
+
+    return current_user
+
+
+def require_venue_owner(
+    current_user: User = Depends(get_current_user),
+) -> User:
+
+    if current_user.role != ROLE_VENUE_OWNER:
+        raise HTTPException(
+            status_code=403,
+            detail="Venue Owner access required",
+        )
+
+    return current_user
+
+
+def require_business_owner(
+    current_user: User = Depends(get_current_user),
+) -> User:
+
+    if current_user.role not in (
+        ROLE_VENDOR_OWNER,
+        ROLE_VENUE_OWNER,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Business owner access required",
+        )
+
+    return current_user
+
+
+# ==========================================================
+# DYNAMIC IMAGE PATHS
+# ==========================================================
 
 _LOCAL_IMAGE_NETWORKS = tuple(
     ip_network(network)
@@ -74,32 +129,23 @@ def normalize_image_path(
     if not value:
         return None
 
-    # Handle paths without a leading slash.
-
     if value.startswith(
         ("static/vendors/", "static/venues/")
     ):
         return "/" + value
-
-    # Already using a portable relative path.
 
     if value.startswith(_IMAGE_PREFIXES):
         return value
 
     try:
         parts = urlsplit(value)
-
-        host = (
-            parts.hostname or ""
-        ).lower()
+        host = (parts.hostname or "").lower()
 
         if (
             parts.scheme not in ("http", "https")
             or not parts.path.startswith(_IMAGE_PREFIXES)
         ):
             return value
-
-        # Detect localhost and old private network IPs.
 
         local = host in (
             "localhost",
@@ -119,28 +165,26 @@ def normalize_image_path(
             except ValueError:
                 local = False
 
-        # Remove the old server IP from image URLs.
-
         if local:
-            return urlunsplit((
-                "",
-                "",
-                parts.path,
-                parts.query,
-                parts.fragment,
-            ))
+            return urlunsplit(
+                (
+                    "",
+                    "",
+                    parts.path,
+                    parts.query,
+                    parts.fragment,
+                )
+            )
 
     except ValueError:
         pass
 
-    # Keep external image URLs unchanged.
-
     return value
 
 
-# ==========================================
-# AUTOMATIC GMAIL NOTIFICATION
-# ==========================================
+# ==========================================================
+# GMAIL APPROVAL / REJECTION NOTIFICATIONS
+# ==========================================================
 
 def send_submission_email(
     to_email: str | None,
@@ -169,11 +213,13 @@ def send_submission_email(
         )
 
         smtp_user = os.getenv(
-            "SMTP_USER", ""
+            "SMTP_USER",
+            "",
         ).strip()
 
         smtp_password = os.getenv(
-            "SMTP_PASSWORD", ""
+            "SMTP_PASSWORD",
+            "",
         ).strip()
 
         if not smtp_user or not smtp_password:
@@ -191,8 +237,6 @@ def send_submission_email(
             else "venue"
         )
 
-        # APPROVAL EMAIL
-
         if decision == "approved":
 
             subject = (
@@ -201,18 +245,13 @@ def send_submission_email(
 
             text = (
                 f"Hello {name},\n\n"
-
                 f"Congratulations! Your {kind} submission, "
                 f"{listing_name} ({entity_id}), "
                 "has been approved by our administrator.\n\n"
-
                 "Your listing is now published in the "
                 "Caraga directory and map.\n\n"
-
                 "Thank you for using Venue Vendor Finder!"
             )
-
-        # REJECTION EMAIL
 
         else:
 
@@ -222,18 +261,14 @@ def send_submission_email(
 
             text = (
                 f"Hello {name},\n\n"
-
                 f"Your {kind} submission, "
                 f"{listing_name} ({entity_id}), "
                 "has been reviewed but was not approved "
                 "by our administrator.\n\n"
-
                 "Your listing will not appear in the "
-                "public directory or map. "
-
+                "public directory or map.\n\n"
                 "Please review your business or venue "
                 "information before submitting again.\n\n"
-
                 "Thank you for your understanding."
             )
 
@@ -251,8 +286,6 @@ def send_submission_email(
             text
             + "\n\nAutomated System Email | Caraga Region XIII"
         )
-
-        # SEND EMAIL USING EXISTING GMAIL SMTP
 
         with smtplib.SMTP(
             smtp_server,
@@ -279,9 +312,6 @@ def send_submission_email(
 
     except Exception as exc:
 
-        # Email failure must not undo the
-        # saved approval or rejection.
-
         logger.error(
             "Submission email failed for %s (%s): %s",
             entity_id,
@@ -290,9 +320,9 @@ def send_submission_email(
         )
 
 
-# ==========================================
-# CARAGA CITY COORDINATES
-# ==========================================
+# ==========================================================
+# CARAGA LOCATION COORDINATES
+# ==========================================================
 
 CARAGA_CITY_COORDS = {
     "butuan city": (8.9475, 125.5406),
@@ -311,32 +341,41 @@ CARAGA_CITY_COORDS = {
 }
 
 
-# ==========================================
+# ==========================================================
 # VENDOR INPUT SCHEMA
-# ==========================================
+# ==========================================================
 
 class VendorCreateIn(BaseModel):
 
     business_name: str = Field(
-        ..., min_length=2, max_length=200
+        ...,
+        min_length=2,
+        max_length=200,
     )
 
     category: str = Field(
-        ..., min_length=2, max_length=50
+        ...,
+        min_length=2,
+        max_length=50,
     )
 
     specialization: str | None = Field(
-        default=None, max_length=120
+        default=None,
+        max_length=120,
     )
 
     description: str | None = None
 
     city: str = Field(
-        ..., min_length=2, max_length=100
+        ...,
+        min_length=2,
+        max_length=100,
     )
 
     province: str = Field(
-        ..., min_length=2, max_length=100
+        ...,
+        min_length=2,
+        max_length=100,
     )
 
     latitude: float | None = None
@@ -344,44 +383,55 @@ class VendorCreateIn(BaseModel):
     longitude: float | None = None
 
     contact_email: str | None = Field(
-        default=None, max_length=255
+        default=None,
+        max_length=255,
     )
 
     contact_number: str | None = Field(
-        default=None, max_length=50
+        default=None,
+        max_length=50,
     )
 
     image_url: str | None = Field(
-        default=None, max_length=500
+        default=None,
+        max_length=500,
     )
 
 
-# ==========================================
+# ==========================================================
 # VENUE INPUT SCHEMA
-# ==========================================
+# ==========================================================
 
 class VenueCreateIn(BaseModel):
 
     name: str = Field(
-        ..., min_length=2, max_length=200
+        ...,
+        min_length=2,
+        max_length=200,
     )
 
     description: str | None = None
 
     address: str | None = Field(
-        default=None, max_length=255
+        default=None,
+        max_length=255,
     )
 
     contact_number: str | None = Field(
-        default=None, max_length=50
+        default=None,
+        max_length=50,
     )
 
     city: str = Field(
-        ..., min_length=2, max_length=100
+        ...,
+        min_length=2,
+        max_length=100,
     )
 
     province: str = Field(
-        ..., min_length=2, max_length=100
+        ...,
+        min_length=2,
+        max_length=100,
     )
 
     latitude: float | None = None
@@ -389,33 +439,36 @@ class VenueCreateIn(BaseModel):
     longitude: float | None = None
 
     capacity: int | None = Field(
-        default=None, ge=1
+        default=None,
+        ge=1,
     )
 
     price_range: str | None = Field(
-        default=None, max_length=100
+        default=None,
+        max_length=100,
     )
 
     venue_types: list[str] = Field(
-        default_factory=list
+        default_factory=list,
     )
 
     image_url: str | None = Field(
-        default=None, max_length=500
+        default=None,
+        max_length=500,
     )
 
 
-# ==========================================
+# ==========================================================
 # ADMIN APPROVAL SCHEMA
-# ==========================================
+# ==========================================================
 
 class ApprovalDecision(BaseModel):
     decision: str
 
 
-# ==========================================
-# GENERATE VENDOR ID
-# ==========================================
+# ==========================================================
+# AUTOMATIC VENDOR ID
+# ==========================================================
 
 def _next_vendor_id(db: Session) -> str:
 
@@ -441,9 +494,9 @@ def _next_vendor_id(db: Session) -> str:
     return f"VD{max_num + 1:03d}"
 
 
-# ==========================================
-# GENERATE VENUE ID
-# ==========================================
+# ==========================================================
+# AUTOMATIC VENUE ID
+# ==========================================================
 
 def _next_venue_id(db: Session) -> str:
 
@@ -469,13 +522,11 @@ def _next_venue_id(db: Session) -> str:
     return f"VN{max_num + 1:03d}"
 
 
-# ==========================================
+# ==========================================================
 # VENDOR OUTPUT
-# ==========================================
+# ==========================================================
 
 def vendor_out(v: Vendor) -> dict:
-
-    # Return portable image paths.
 
     static_img = (
         normalize_image_path(v.image_url)
@@ -502,6 +553,7 @@ def vendor_out(v: Vendor) -> dict:
         ),
 
         "approval_status": v.approval_status,
+        "submitted_by_user_id": v.submitted_by_user_id,
         "submitted_by_name": v.submitted_by_name,
         "submitted_by_email": v.submitted_by_email,
 
@@ -513,13 +565,11 @@ def vendor_out(v: Vendor) -> dict:
     }
 
 
-# ==========================================
+# ==========================================================
 # VENUE OUTPUT
-# ==========================================
+# ==========================================================
 
 def venue_out(v: Venue) -> dict:
-
-    # Return portable image paths.
 
     static_img = (
         normalize_image_path(v.image_url)
@@ -547,6 +597,7 @@ def venue_out(v: Venue) -> dict:
         ),
 
         "approval_status": v.approval_status,
+        "submitted_by_user_id": v.submitted_by_user_id,
         "submitted_by_name": v.submitted_by_name,
         "submitted_by_email": v.submitted_by_email,
 
@@ -558,9 +609,36 @@ def venue_out(v: Venue) -> dict:
     }
 
 
-# ==========================================
+# ==========================================================
+# PUBLIC DIRECTORY SERIALIZERS
+# Do not expose private submitter account information.
+# ==========================================================
+
+def public_vendor_out(v: Vendor) -> dict:
+
+    result = vendor_out(v)
+
+    result.pop("submitted_by_user_id", None)
+    result.pop("submitted_by_name", None)
+    result.pop("submitted_by_email", None)
+
+    return result
+
+
+def public_venue_out(v: Venue) -> dict:
+
+    result = venue_out(v)
+
+    result.pop("submitted_by_user_id", None)
+    result.pop("submitted_by_name", None)
+    result.pop("submitted_by_email", None)
+
+    return result
+
+
+# ==========================================================
 # REVIEW OUTPUT
-# ==========================================
+# ==========================================================
 
 def review_out(r: Review) -> dict:
 
@@ -578,10 +656,9 @@ def review_out(r: Review) -> dict:
     }
 
 
-# ==========================================
-# IMAGE UPLOAD
-# WITH PORTABLE IMAGE PATHS
-# ==========================================
+# ==========================================================
+# ROUTE 1: IMAGE UPLOAD
+# ==========================================================
 
 @router.post("/upload-image")
 async def upload_image(
@@ -589,14 +666,30 @@ async def upload_image(
         "venue",
         description="'vendor' or 'venue'",
     ),
+
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
+
+    current_user: User = Depends(
+        require_business_owner
+    ),
 ):
 
     if entity_type not in ("vendor", "venue"):
         raise HTTPException(
             status_code=400,
             detail="entity_type must be 'vendor' or 'venue'",
+        )
+
+    expected_role = (
+        ROLE_VENDOR_OWNER
+        if entity_type == "vendor"
+        else ROLE_VENUE_OWNER
+    )
+
+    if current_user.role != expected_role:
+        raise HTTPException(
+            status_code=403,
+            detail=f"{entity_type.capitalize()} owner access required",
         )
 
     ext = os.path.splitext(
@@ -657,26 +750,24 @@ async def upload_image(
     with open(dest, "wb") as f:
         f.write(contents)
 
-    # No hardcoded localhost or laptop IP.
-    # Flutter attaches the current server address.
-
     return {
         "image_url": f"/static/{folder}/{filename}"
     }
 
 
-# ==========================================
-# PUBLIC VENDOR LIST
-# APPROVED AND ACTIVE ONLY
-# ==========================================
+# ==========================================================
+# ROUTE 2: PUBLIC VENDOR LIST
+# ==========================================================
 
 @router.get("/vendors")
 def list_vendors(
     category: str | None = None,
+
     q: str | None = Query(
         default=None,
         description="Search for a business name",
     ),
+
     db: Session = Depends(get_db),
 ):
 
@@ -696,17 +787,17 @@ def list_vendors(
         )
 
     return [
-        vendor_out(v)
+        public_vendor_out(v)
         for v in query.order_by(
             Vendor.business_name
         ).all()
     ]
 
 
-# ==========================================
-# CREATE VENDOR
-# NEW SUBMISSIONS REQUIRE ADMIN APPROVAL
-# ==========================================
+# ==========================================================
+# ROUTE 3: CREATE VENDOR
+# VENDOR OWNER ONLY
+# ==========================================================
 
 @router.post(
     "/vendors",
@@ -714,8 +805,12 @@ def list_vendors(
 )
 def create_vendor(
     data: VendorCreateIn,
+
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+
+    current_user: User = Depends(
+        require_vendor_owner
+    ),
 ):
 
     city_clean = data.city.strip()
@@ -737,7 +832,8 @@ def create_vendor(
         data.latitude
         if data.latitude is not None
         else base_lat + random.uniform(
-            -0.004, 0.004
+            -0.004,
+            0.004,
         )
     )
 
@@ -745,7 +841,8 @@ def create_vendor(
         data.longitude
         if data.longitude is not None
         else base_lng + random.uniform(
-            -0.004, 0.004
+            -0.004,
+            0.004,
         )
     )
 
@@ -771,9 +868,6 @@ def create_vendor(
 
     v_id = _next_vendor_id(db)
 
-    # Save a relative image path instead
-    # of a fixed laptop IP address.
-
     final_img = (
         normalize_image_path(data.image_url)
         or f"/static/vendors/{v_id}.png"
@@ -781,12 +875,19 @@ def create_vendor(
 
     vendor = Vendor(
         vendor_id=v_id,
+
         business_name=data.business_name.strip(),
+
         description=full_description,
+
         category=cat_clean,
+
         city=city_clean,
+
         province=province_clean,
+
         latitude=lat,
+
         longitude=lng,
 
         contact_email=(
@@ -805,33 +906,51 @@ def create_vendor(
 
         image_url=final_img,
 
-        # ADMIN APPROVAL SYSTEM
+        # ADMIN APPROVAL
 
         is_verified=False,
+
         is_active=False,
+
         approval_status="pending",
 
-        # REGISTERED USER INFORMATION
+        # ACCOUNT OWNERSHIP
+
+        submitted_by_user_id=current_user.id,
 
         submitted_by_name=current_user.full_name,
+
         submitted_by_email=current_user.email,
     )
 
-    db.add(vendor)
-    db.commit()
-    db.refresh(vendor)
+    try:
+
+        db.add(vendor)
+
+        db.commit()
+
+        db.refresh(vendor)
+
+    except Exception:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to save vendor submission",
+        )
 
     return vendor_out(vendor)
 
 
-# ==========================================
-# GET VENDOR DETAILS
-# APPROVED AND ACTIVE ONLY
-# ==========================================
+# ==========================================================
+# ROUTE 4: GET VENDOR DETAILS
+# ==========================================================
 
 @router.get("/vendors/{vendor_id}")
 def get_vendor(
     vendor_id: str,
+
     db: Session = Depends(get_db),
 ):
 
@@ -847,13 +966,12 @@ def get_vendor(
             detail="Vendor not found",
         )
 
-    return vendor_out(v)
+    return public_vendor_out(v)
 
 
-# ==========================================
-# PUBLIC VENUE LIST
-# APPROVED AND ACTIVE ONLY
-# ==========================================
+# ==========================================================
+# ROUTE 5: PUBLIC VENUE LIST
+# ==========================================================
 
 @router.get("/venues")
 def list_venues(
@@ -861,6 +979,7 @@ def list_venues(
         default=None,
         description="Search for a venue name",
     ),
+
     db: Session = Depends(get_db),
 ):
 
@@ -875,17 +994,17 @@ def list_venues(
         )
 
     return [
-        venue_out(v)
+        public_venue_out(v)
         for v in query.order_by(
             Venue.name
         ).all()
     ]
 
 
-# ==========================================
-# CREATE VENUE
-# NEW SUBMISSIONS REQUIRE ADMIN APPROVAL
-# ==========================================
+# ==========================================================
+# ROUTE 6: CREATE VENUE
+# VENUE OWNER ONLY
+# ==========================================================
 
 @router.post(
     "/venues",
@@ -893,8 +1012,12 @@ def list_venues(
 )
 def create_venue(
     data: VenueCreateIn,
+
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+
+    current_user: User = Depends(
+        require_venue_owner
+    ),
 ):
 
     city_clean = data.city.strip()
@@ -910,7 +1033,8 @@ def create_venue(
         data.latitude
         if data.latitude is not None
         else base_lat + random.uniform(
-            -0.004, 0.004
+            -0.004,
+            0.004,
         )
     )
 
@@ -918,7 +1042,8 @@ def create_venue(
         data.longitude
         if data.longitude is not None
         else base_lng + random.uniform(
-            -0.004, 0.004
+            -0.004,
+            0.004,
         )
     )
 
@@ -930,9 +1055,6 @@ def create_venue(
 
     vn_id = _next_venue_id(db)
 
-    # Save a relative image path instead
-    # of a fixed laptop IP address.
-
     final_img = (
         normalize_image_path(data.image_url)
         or f"/static/venues/{vn_id}.png"
@@ -940,6 +1062,7 @@ def create_venue(
 
     venue = Venue(
         venue_id=vn_id,
+
         name=data.name.strip(),
 
         description=(
@@ -964,9 +1087,13 @@ def create_venue(
         ),
 
         city=city_clean,
+
         province=province_clean,
+
         latitude=lat,
+
         longitude=lng,
+
         capacity=data.capacity or 0,
 
         price_range=(
@@ -980,32 +1107,49 @@ def create_venue(
 
         image_url=final_img,
 
-        # ADMIN APPROVAL SYSTEM
+        # ADMIN APPROVAL
 
         is_active=False,
+
         approval_status="pending",
 
-        # REGISTERED USER INFORMATION
+        # ACCOUNT OWNERSHIP
+
+        submitted_by_user_id=current_user.id,
 
         submitted_by_name=current_user.full_name,
+
         submitted_by_email=current_user.email,
     )
 
-    db.add(venue)
-    db.commit()
-    db.refresh(venue)
+    try:
+
+        db.add(venue)
+
+        db.commit()
+
+        db.refresh(venue)
+
+    except Exception:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to save venue submission",
+        )
 
     return venue_out(venue)
 
 
-# ==========================================
-# GET VENUE DETAILS
-# APPROVED AND ACTIVE ONLY
-# ==========================================
+# ==========================================================
+# ROUTE 7: GET VENUE DETAILS
+# ==========================================================
 
 @router.get("/venues/{venue_id}")
 def get_venue(
     venue_id: str,
+
     db: Session = Depends(get_db),
 ):
 
@@ -1021,12 +1165,12 @@ def get_venue(
             detail="Venue not found",
         )
 
-    return venue_out(v)
+    return public_venue_out(v)
 
 
-# ==========================================
-# GET REVIEWS
-# ==========================================
+# ==========================================================
+# ROUTE 8: GET REVIEWS
+# ==========================================================
 
 @router.get("/reviews")
 def list_reviews(
@@ -1034,10 +1178,12 @@ def list_reviews(
         ...,
         description="'vendor' or 'venue'",
     ),
+
     entity_id: str = Query(
         ...,
         description="For example VN001 or VD001",
     ),
+
     db: Session = Depends(get_db),
 ):
 
@@ -1086,10 +1232,67 @@ def list_reviews(
     ]
 
 
-# ==========================================
-# ADMIN MODERATION PANEL
-# ALL SUBMISSIONS
-# ==========================================
+# ==========================================================
+# ROUTE 9: MY LISTINGS
+# BUSINESS OWNER ONLY
+# ==========================================================
+
+@router.get("/owner/listings")
+def list_my_listings(
+    db: Session = Depends(get_db),
+
+    current_user: User = Depends(
+        require_business_owner
+    ),
+):
+
+    vendors = []
+
+    venues = []
+
+    if current_user.role == ROLE_VENDOR_OWNER:
+
+        rows = (
+            db.query(Vendor)
+            .filter(
+                Vendor.submitted_by_user_id
+                == current_user.id
+            )
+            .order_by(Vendor.created_at.desc())
+            .all()
+        )
+
+        vendors = [
+            vendor_out(v)
+            for v in rows
+        ]
+
+    elif current_user.role == ROLE_VENUE_OWNER:
+
+        rows = (
+            db.query(Venue)
+            .filter(
+                Venue.submitted_by_user_id
+                == current_user.id
+            )
+            .order_by(Venue.created_at.desc())
+            .all()
+        )
+
+        venues = [
+            venue_out(v)
+            for v in rows
+        ]
+
+    return {
+        "vendors": vendors,
+        "venues": venues,
+    }
+
+
+# ==========================================================
+# ROUTE 10: ADMIN SUBMISSIONS
+# ==========================================================
 
 @router.get("/admin/submissions")
 def list_admin_submissions(
@@ -1097,25 +1300,31 @@ def list_admin_submissions(
         default=None,
         description="'vendor' or 'venue'",
     ),
+
     status_filter: str | None = Query(
         default=None,
         description=(
-            "'active', 'disabled', "
-            "'pending', 'approved', or 'rejected'"
+            "'active', 'disabled', 'pending', "
+            "'approved', or 'rejected'"
         ),
     ),
+
     db: Session = Depends(get_db),
+
     _: User = Depends(require_admin),
 ):
 
     items = []
 
-    # ======================================
+    # ======================================================
     # VENDOR SUBMISSIONS
-    # ======================================
+    # ======================================================
 
     if entity_type in (
-        None, "", "all", "vendor"
+        None,
+        "",
+        "all",
+        "vendor",
     ):
 
         for v in db.query(Vendor).all():
@@ -1126,16 +1335,24 @@ def list_admin_submissions(
             )
 
             display_status = (
-                ("active" if active else "disabled")
+                (
+                    "active"
+                    if active
+                    else "disabled"
+                )
                 if v.approval_status == "approved"
                 else v.approval_status
             )
 
             if (
                 status_filter not in (
-                    None, "", "all"
+                    None,
+                    "",
+                    "all",
                 )
+
                 and status_filter != display_status
+
                 and status_filter != v.approval_status
             ):
                 continue
@@ -1143,25 +1360,37 @@ def list_admin_submissions(
             details = vendor_out(v)
 
             items.append({
+
                 "entity_type": "vendor",
+
                 "entity_id": v.vendor_id,
+
                 "name": v.business_name,
+
                 "subtitle": v.category,
+
                 "city": v.city,
+
                 "province": v.province,
+
                 "image_url": details["image_url"],
+
                 "is_active": active,
+
                 "approval_status": v.approval_status,
+
                 "details": details,
+
+                "submitted_by_user_id":
+                    v.submitted_by_user_id,
 
                 "submitted_by_name": (
                     v.submitted_by_name
                     or "Seed / System"
                 ),
 
-                "submitted_by_email": (
-                    v.submitted_by_email
-                ),
+                "submitted_by_email":
+                    v.submitted_by_email,
 
                 "created_at": (
                     v.created_at.isoformat()
@@ -1170,12 +1399,15 @@ def list_admin_submissions(
                 ),
             })
 
-    # ======================================
+    # ======================================================
     # VENUE SUBMISSIONS
-    # ======================================
+    # ======================================================
 
     if entity_type in (
-        None, "", "all", "venue"
+        None,
+        "",
+        "all",
+        "venue",
     ):
 
         for v in db.query(Venue).all():
@@ -1186,16 +1418,26 @@ def list_admin_submissions(
             )
 
             display_status = (
-                ("active" if active else "disabled")
+                (
+                    "active"
+                    if active
+                    else "disabled"
+                )
+
                 if v.approval_status == "approved"
+
                 else v.approval_status
             )
 
             if (
                 status_filter not in (
-                    None, "", "all"
+                    None,
+                    "",
+                    "all",
                 )
+
                 and status_filter != display_status
+
                 and status_filter != v.approval_status
             ):
                 continue
@@ -1203,8 +1445,11 @@ def list_admin_submissions(
             details = venue_out(v)
 
             items.append({
+
                 "entity_type": "venue",
+
                 "entity_id": v.venue_id,
+
                 "name": v.name,
 
                 "subtitle": (
@@ -1213,20 +1458,27 @@ def list_admin_submissions(
                 ),
 
                 "city": v.city,
+
                 "province": v.province,
+
                 "image_url": details["image_url"],
+
                 "is_active": active,
+
                 "approval_status": v.approval_status,
+
                 "details": details,
+
+                "submitted_by_user_id":
+                    v.submitted_by_user_id,
 
                 "submitted_by_name": (
                     v.submitted_by_name
                     or "Seed / System"
                 ),
 
-                "submitted_by_email": (
-                    v.submitted_by_email
-                ),
+                "submitted_by_email":
+                    v.submitted_by_email,
 
                 "created_at": (
                     v.created_at.isoformat()
@@ -1243,20 +1495,27 @@ def list_admin_submissions(
     return items
 
 
-# ==========================================
-# ADMIN ENABLE / DISABLE VENDOR
-# ==========================================
+# ==========================================================
+# ROUTE 11: ADMIN ENABLE / DISABLE VENDOR
+# ==========================================================
 
 @router.patch("/admin/vendors/{vendor_id}/toggle")
 def toggle_vendor_active(
     vendor_id: str,
+
     db: Session = Depends(get_db),
+
     _: User = Depends(require_admin),
 ):
 
-    v = db.query(Vendor).filter(
-        Vendor.vendor_id == vendor_id
-    ).with_for_update().first()
+    v = (
+        db.query(Vendor)
+        .filter(
+            Vendor.vendor_id == vendor_id
+        )
+        .with_for_update()
+        .first()
+    )
 
     if not v:
         raise HTTPException(
@@ -1281,8 +1540,20 @@ def toggle_vendor_active(
 
     v.is_active = not current
 
-    db.commit()
-    db.refresh(v)
+    try:
+
+        db.commit()
+
+        db.refresh(v)
+
+    except Exception:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to update vendor status",
+        )
 
     return {
         "entity_type": "vendor",
@@ -1292,20 +1563,27 @@ def toggle_vendor_active(
     }
 
 
-# ==========================================
-# ADMIN DELETE VENDOR
-# ==========================================
+# ==========================================================
+# ROUTE 12: ADMIN DELETE VENDOR
+# ==========================================================
 
 @router.delete("/admin/vendors/{vendor_id}")
 def delete_vendor(
     vendor_id: str,
+
     db: Session = Depends(get_db),
+
     _: User = Depends(require_admin),
 ):
 
-    v = db.query(Vendor).filter(
-        Vendor.vendor_id == vendor_id
-    ).with_for_update().first()
+    v = (
+        db.query(Vendor)
+        .filter(
+            Vendor.vendor_id == vendor_id
+        )
+        .with_for_update()
+        .first()
+    )
 
     if not v:
         raise HTTPException(
@@ -1313,13 +1591,32 @@ def delete_vendor(
             detail="Vendor not found",
         )
 
-    db.query(Review).filter(
-        Review.entity_type == "vendor",
-        Review.entity_id == vendor_id,
-    ).delete()
+    try:
 
-    db.delete(v)
-    db.commit()
+        # Delete the vendor's associated reviews.
+
+        db.query(Review).filter(
+
+            Review.entity_type == "vendor",
+
+            Review.entity_id == vendor_id,
+
+        ).delete()
+
+        # Delete the vendor record.
+
+        db.delete(v)
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to delete vendor",
+        )
 
     return {
         "deleted": True,
@@ -1328,20 +1625,27 @@ def delete_vendor(
     }
 
 
-# ==========================================
-# ADMIN ENABLE / DISABLE VENUE
-# ==========================================
+# ==========================================================
+# ROUTE 13: ADMIN ENABLE / DISABLE VENUE
+# ==========================================================
 
 @router.patch("/admin/venues/{venue_id}/toggle")
 def toggle_venue_active(
     venue_id: str,
+
     db: Session = Depends(get_db),
+
     _: User = Depends(require_admin),
 ):
 
-    v = db.query(Venue).filter(
-        Venue.venue_id == venue_id
-    ).with_for_update().first()
+    v = (
+        db.query(Venue)
+        .filter(
+            Venue.venue_id == venue_id
+        )
+        .with_for_update()
+        .first()
+    )
 
     if not v:
         raise HTTPException(
@@ -1366,8 +1670,20 @@ def toggle_venue_active(
 
     v.is_active = not current
 
-    db.commit()
-    db.refresh(v)
+    try:
+
+        db.commit()
+
+        db.refresh(v)
+
+    except Exception:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to update venue status",
+        )
 
     return {
         "entity_type": "venue",
@@ -1377,20 +1693,27 @@ def toggle_venue_active(
     }
 
 
-# ==========================================
-# ADMIN DELETE VENUE
-# ==========================================
+# ==========================================================
+# ROUTE 14: ADMIN DELETE VENUE
+# ==========================================================
 
 @router.delete("/admin/venues/{venue_id}")
 def delete_venue(
     venue_id: str,
+
     db: Session = Depends(get_db),
+
     _: User = Depends(require_admin),
 ):
 
-    v = db.query(Venue).filter(
-        Venue.venue_id == venue_id
-    ).with_for_update().first()
+    v = (
+        db.query(Venue)
+        .filter(
+            Venue.venue_id == venue_id
+        )
+        .with_for_update()
+        .first()
+    )
 
     if not v:
         raise HTTPException(
@@ -1398,13 +1721,32 @@ def delete_venue(
             detail="Venue not found",
         )
 
-    db.query(Review).filter(
-        Review.entity_type == "venue",
-        Review.entity_id == venue_id,
-    ).delete()
+    try:
 
-    db.delete(v)
-    db.commit()
+        # Delete the venue's associated reviews.
+
+        db.query(Review).filter(
+
+            Review.entity_type == "venue",
+
+            Review.entity_id == venue_id,
+
+        ).delete()
+
+        # Delete the venue record.
+
+        db.delete(v)
+
+        db.commit()
+
+    except Exception:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to delete venue",
+        )
 
     return {
         "deleted": True,
@@ -1413,24 +1755,32 @@ def delete_venue(
     }
 
 
-# ==========================================
-# ADMIN APPROVE OR REJECT SUBMISSION
-# WITH AUTOMATIC GMAIL NOTIFICATION
-# ==========================================
+# ==========================================================
+# ROUTE 15: ADMIN APPROVE / REJECT SUBMISSION
+# WITH GMAIL NOTIFICATION
+# ==========================================================
 
 @router.patch(
     "/admin/submissions/{entity_type}/{entity_id}/decision"
 )
 def decide_submission(
     entity_type: str,
+
     entity_id: str,
+
     data: ApprovalDecision,
+
     background_tasks: BackgroundTasks,
+
     db: Session = Depends(get_db),
+
     _: User = Depends(require_admin),
 ):
 
-    if entity_type not in ("vendor", "venue"):
+    if entity_type not in (
+        "vendor",
+        "venue",
+    ):
         raise HTTPException(
             status_code=400,
             detail="Invalid submission type",
@@ -1457,9 +1807,14 @@ def decide_submission(
         else Venue.venue_id
     )
 
-    listing = db.query(model).filter(
-        id_col == entity_id
-    ).with_for_update().first()
+    listing = (
+        db.query(model)
+        .filter(
+            id_col == entity_id
+        )
+        .with_for_update()
+        .first()
+    )
 
     if not listing:
         raise HTTPException(
@@ -1467,11 +1822,7 @@ def decide_submission(
             detail="Submission not found",
         )
 
-    # Only pending submissions can
-    # be approved or rejected.
-
     if listing.approval_status != "pending":
-
         raise HTTPException(
             status_code=409,
             detail=(
@@ -1480,7 +1831,9 @@ def decide_submission(
             ),
         )
 
+    # ======================================================
     # UPDATE APPROVAL STATUS
+    # ======================================================
 
     listing.approval_status = data.decision
 
@@ -1488,27 +1841,43 @@ def decide_submission(
         data.decision == "approved"
     )
 
-    # Save the admin decision first.
+    try:
 
-    db.commit()
-    db.refresh(listing)
+        db.commit()
 
-    # ======================================
+        db.refresh(listing)
+
+    except Exception:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to update submission decision",
+        )
+
+    # ======================================================
     # AUTOMATIC GMAIL NOTIFICATION
-    # ======================================
+    # ======================================================
+
+    listing_name = (
+        listing.business_name
+        if entity_type == "vendor"
+        else listing.name
+    )
 
     background_tasks.add_task(
         send_submission_email,
+
         listing.submitted_by_email,
+
         listing.submitted_by_name,
+
         entity_type,
+
         entity_id,
 
-        (
-            listing.business_name
-            if entity_type == "vendor"
-            else listing.name
-        ),
+        listing_name,
 
         data.decision,
     )
@@ -1519,3 +1888,13 @@ def decide_submission(
         "approval_status": listing.approval_status,
         "is_active": listing.is_active,
     }
+
+
+# ==========================================================
+# ROUTE REGISTRATION CHECK
+# ==========================================================
+
+logger.info(
+    "Data router loaded with %s routes",
+    len(router.routes),
+)

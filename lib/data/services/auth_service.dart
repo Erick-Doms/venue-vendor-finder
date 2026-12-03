@@ -24,10 +24,124 @@ class AuthService {
   static String? currentUserName;
   static String? currentUserRole;
 
+  static bool _profileVerified = false;
+
   static void Function()? onSessionChanged;
 
+  // ==========================================
+  // ROLE-BASED ACCESS CONTROL (RBAC)
+  // ==========================================
+
+  static const String roleCustomer = 'user';
+  static const String roleVendorOwner = 'vendor_owner';
+  static const String roleVenueOwner = 'venue_owner';
+  static const String roleAdmin = 'admin';
+
+  static const Set<String> publicRoles = {
+    roleCustomer,
+    roleVendorOwner,
+    roleVenueOwner,
+  };
+
+  static const Set<String> allowedRoles = {
+    roleCustomer,
+    roleVendorOwner,
+    roleVenueOwner,
+    roleAdmin,
+  };
+
+  static bool get isLoggedIn {
+    final expiry = tokenExpiry;
+
+    return token != null &&
+        token!.isNotEmpty &&
+        expiry != null &&
+        expiry.isAfter(DateTime.now());
+  }
+
+  static bool get isProfileVerified =>
+      isLoggedIn && _profileVerified;
+
+  static bool get isCustomer =>
+      isProfileVerified &&
+      currentUserRole == roleCustomer;
+
+  static bool get isVendorOwner =>
+      isProfileVerified &&
+      currentUserRole == roleVendorOwner;
+
+  static bool get isVenueOwner =>
+      isProfileVerified &&
+      currentUserRole == roleVenueOwner;
+
   static bool get isAdmin =>
-      (currentUserRole ?? '').toLowerCase() == 'admin';
+      isProfileVerified &&
+      currentUserRole == roleAdmin;
+
+  static bool get isBusinessOwner =>
+      isVendorOwner || isVenueOwner;
+
+  // ==========================================
+  // ROLE-BASED PERMISSIONS
+  // ==========================================
+
+  static bool get canAddVendor => isVendorOwner;
+
+  static bool get canAddVenue => isVenueOwner;
+
+  static bool get canWriteReviews => isCustomer;
+
+  static bool get canManageListings => isBusinessOwner;
+
+  static bool get canAccessAdminPanel => isAdmin;
+
+  // ==========================================
+  // DISPLAY ACCOUNT TYPE
+  // ==========================================
+
+  static String get roleDisplayName {
+    if (!isLoggedIn) return 'Guest';
+
+    if (!isProfileVerified) {
+      return 'Account type unavailable';
+    }
+
+    switch (currentUserRole) {
+      case roleCustomer:
+        return 'Customer';
+
+      case roleVendorOwner:
+        return 'Vendor Owner';
+
+      case roleVenueOwner:
+        return 'Venue Owner';
+
+      case roleAdmin:
+        return 'Administrator';
+
+      default:
+        return 'Unknown Account Type';
+    }
+  }
+
+  static String get roleDescription {
+    switch (currentUserRole) {
+      case roleCustomer:
+        return 'Browse venues and vendors and share reviews.';
+
+      case roleVendorOwner:
+        return 'Submit and monitor your vendor business listings.';
+
+      case roleVenueOwner:
+        return 'Submit and monitor your event venue listings.';
+
+      case roleAdmin:
+        return 'Manage establishments and review submissions.';
+
+      default:
+        return 'Explore venues and vendors in Caraga.';
+    }
+  }
 
   // ==========================================
   // DYNAMIC SERVER CONNECTION SETTINGS
@@ -47,9 +161,11 @@ class AuthService {
     final parts = cleanIp.split('.');
 
     if (parts.length != 4 ||
-        parts.any((part) =>
-            !RegExp(r'^\d{1,3}$').hasMatch(part) ||
-            (int.tryParse(part) ?? 256) > 255)) {
+        parts.any(
+          (part) =>
+              !RegExp(r'^\d{1,3}$').hasMatch(part) ||
+              (int.tryParse(part) ?? 256) > 255,
+        )) {
       throw Exception('Invalid IPv4 address.');
     }
 
@@ -79,7 +195,7 @@ class AuthService {
     ).toString();
   }
 
-  // Load the saved mobile server address.
+  // Load saved mobile server address.
 
   static Future<void> loadServerSettings() async {
     if (kIsWeb) return;
@@ -102,7 +218,7 @@ class AuthService {
     }
   }
 
-  // Test the connection without sending login credentials.
+  // Test server connection without sending credentials.
 
   static Future<bool> testServerConnection({
     required String ip,
@@ -127,7 +243,7 @@ class AuthService {
     }
   }
 
-  // Save the new address only if the server responds.
+  // Save server address only if connection succeeds.
 
   static Future<void> saveServerSettings({
     required String ip,
@@ -161,7 +277,7 @@ class AuthService {
 
     _mobileUrl = newUrl;
 
-    // Clear the previous session when changing servers.
+    // Clear previous session when changing servers.
 
     if (changed) {
       await logout();
@@ -218,30 +334,71 @@ class AuthService {
         prefs.getString('full_name') ??
         prefs.getString('user_name');
 
-    currentUserRole =
-        prefs.getString('user_role') ?? 'user';
+    // Do not grant permissions using an old cached role.
+    // The backend profile must be verified again.
 
-    return token != null && token!.isNotEmpty;
+    currentUserRole = null;
+    _profileVerified = false;
+
+    if (token == null || token!.isEmpty) {
+      currentUserEmail = null;
+      currentUserName = null;
+      return false;
+    }
+
+    // Prevent expired or malformed tokens from restoring
+    // an authenticated session.
+
+    if (!isLoggedIn) {
+      await logout();
+      return false;
+    }
+
+    return true;
   }
 
   // ==========================================
   // REFRESH USER PROFILE
+  //
+  // Get the current account role directly
+  // from the backend.
   // ==========================================
 
   static Future<bool> refreshProfile() async {
-    if (token == null || token!.isEmpty) return false;
+    if (!isLoggedIn) {
+      if (token != null) {
+        await logout();
+      }
+
+      return false;
+    }
+
+    final sessionToken = token;
+    final sessionUrl = baseUrl;
+
+    _profileVerified = false;
+    currentUserRole = null;
 
     try {
       final res = await http
           .get(
-            Uri.parse('$baseUrl/auth/me'),
+            Uri.parse('$sessionUrl/auth/me'),
             headers: {
-              'Authorization': 'Bearer $token',
+              'Authorization': 'Bearer $sessionToken',
             },
           )
           .timeout(const Duration(seconds: 10));
 
-      if (res.statusCode == 401) {
+      // Ignore old responses after logout or
+      // changing the server address.
+
+      if (token != sessionToken ||
+          baseUrl != sessionUrl) {
+        return false;
+      }
+
+      if (res.statusCode == 401 ||
+          res.statusCode == 403) {
         await logout();
         return false;
       }
@@ -250,18 +407,57 @@ class AuthService {
         final data =
             jsonDecode(res.body) as Map<String, dynamic>;
 
+        final role =
+            (data['role'] as String?)
+                ?.trim()
+                .toLowerCase();
+
+        if (role == null ||
+            !allowedRoles.contains(role)) {
+          await logout();
+          return false;
+        }
+
         await _saveProfile(
           data['full_name'] as String?,
           data['email'] as String?,
-          data['role'] as String?,
+          role,
         );
+
+        if (token != sessionToken ||
+            baseUrl != sessionUrl) {
+          return false;
+        }
+
+        _profileVerified = true;
+
+        return isLoggedIn;
       }
 
-      return true;
+      // Keep the local session for temporary server errors,
+      // but do not grant role-based permissions.
+
+      return isLoggedIn;
     } catch (_) {
-      return true;
+      // Preserve offline browsing when possible.
+      // Protected actions remain unavailable until
+      // the profile is successfully verified.
+
+      if (token != sessionToken ||
+          baseUrl != sessionUrl) {
+        return false;
+      }
+
+      _profileVerified = false;
+      currentUserRole = null;
+
+      return isLoggedIn;
     }
   }
+
+  // ==========================================
+  // SAVE USER PROFILE
+  // ==========================================
 
   static Future<void> _saveProfile(
     String? name,
@@ -286,10 +482,15 @@ class AuthService {
       await prefs.setString('user_email', email);
     }
 
-    if (role != null && role.isNotEmpty) {
+    if (role != null && allowedRoles.contains(role)) {
       currentUserRole = role;
 
       await prefs.setString('user_role', role);
+    } else {
+      currentUserRole = null;
+      _profileVerified = false;
+
+      await prefs.remove('user_role');
     }
   }
 
@@ -298,6 +499,14 @@ class AuthService {
   // ==========================================
 
   static Future<void> logout() async {
+    // Clear in-memory permissions immediately.
+
+    token = null;
+    currentUserEmail = null;
+    currentUserName = null;
+    currentUserRole = null;
+    _profileVerified = false;
+
     final prefs = await SharedPreferences.getInstance();
 
     await prefs.remove(_tokenKey);
@@ -306,18 +515,13 @@ class AuthService {
     await prefs.remove('full_name');
     await prefs.remove('user_role');
 
-    // Keep saved server settings after logout.
-
-    token = null;
-    currentUserEmail = null;
-    currentUserName = null;
-    currentUserRole = null;
+    // Saved server settings are retained.
 
     onSessionChanged?.call();
   }
 
   // ==========================================
-  // CAPTCHA & SECURITY QUESTIONS
+  // CAPTCHA
   // ==========================================
 
   Future<Map<String, String>> fetchCaptcha() async {
@@ -337,6 +541,10 @@ class AuthService {
       'challenge': data['challenge'] as String,
     };
   }
+
+  // ==========================================
+  // SECURITY QUESTIONS
+  // ==========================================
 
   Future<List<String>> fetchSecurityQuestionsBank() async {
     final res = await http.get(
@@ -358,8 +566,12 @@ class AuthService {
   }) async {
     final res = await http.post(
       Uri.parse('$baseUrl/auth/user-security-questions'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'email': email}),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({
+        'email': email,
+      }),
     );
 
     if (res.statusCode != 200) {
@@ -372,6 +584,10 @@ class AuthService {
     return (data['questions'] as List).cast<String>();
   }
 
+  // ==========================================
+  // RESET PASSWORD USING SECURITY QUESTIONS
+  // ==========================================
+
   Future<void> resetPasswordWithQuestions({
     required String email,
     required List<Map<String, String>> answers,
@@ -383,7 +599,9 @@ class AuthService {
       Uri.parse(
         '$baseUrl/auth/reset-password-with-questions',
       ),
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: jsonEncode({
         'email': email,
         'answers': answers,
@@ -399,20 +617,31 @@ class AuthService {
   }
 
   // ==========================================
-  // OTP METHODS (REGISTRATION)
+  // SEND REGISTRATION OTP
   // ==========================================
 
   Future<void> sendOtp(String email) async {
     final res = await http.post(
       Uri.parse('$baseUrl/auth/send-otp'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'email': email}),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({
+        'email': email,
+      }),
     );
 
     if (res.statusCode != 200) {
       throw Exception(_errorMessage(res));
     }
   }
+
+  // ==========================================
+  // VERIFY OTP AND REGISTER
+  //
+  // NEW RBAC IMPLEMENTATION:
+  // Send selected account type to the backend.
+  // ==========================================
 
   Future<void> verifyOtpAndRegister({
     required String email,
@@ -422,10 +651,27 @@ class AuthService {
     required List<Map<String, String>> securityQuestions,
     required String captchaId,
     required String captchaAnswer,
+
+    // Default customer role maintains compatibility
+    // with the current registration screen.
+
+    String role = roleCustomer,
   }) async {
+    final cleanRole = role.trim().toLowerCase();
+
+    // Public registration must not create admin accounts.
+
+    if (!publicRoles.contains(cleanRole)) {
+      throw Exception(
+        'Please select a valid account type.',
+      );
+    }
+
     final res = await http.post(
       Uri.parse('$baseUrl/auth/verify-otp-and-register'),
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: jsonEncode({
         'email': email,
         'otp': otp,
@@ -434,6 +680,10 @@ class AuthService {
         'security_questions': securityQuestions,
         'captcha_id': captchaId,
         'captcha_answer': captchaAnswer,
+
+        // NEW ROLE FIELD
+
+        'role': cleanRole,
       }),
     );
 
@@ -443,14 +693,18 @@ class AuthService {
   }
 
   // ==========================================
-  // FORGOT PASSWORD METHODS
+  // FORGOT PASSWORD - SEND RESET OTP
   // ==========================================
 
   Future<void> sendResetOtp(String email) async {
     final res = await http.post(
       Uri.parse('$baseUrl/auth/send-reset-otp'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'email': email}),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({
+        'email': email,
+      }),
     );
 
     if (res.statusCode != 200) {
@@ -458,13 +712,19 @@ class AuthService {
     }
   }
 
+  // ==========================================
+  // VERIFY RESET OTP
+  // ==========================================
+
   Future<void> verifyResetOtp({
     required String email,
     required String otp,
   }) async {
     final res = await http.post(
       Uri.parse('$baseUrl/auth/verify-reset-otp'),
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: jsonEncode({
         'email': email,
         'otp': otp,
@@ -476,6 +736,10 @@ class AuthService {
     }
   }
 
+  // ==========================================
+  // RESET PASSWORD USING OTP
+  // ==========================================
+
   Future<void> resetPassword({
     required String email,
     required String otp,
@@ -483,7 +747,9 @@ class AuthService {
   }) async {
     final res = await http.post(
       Uri.parse('$baseUrl/auth/reset-password'),
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: jsonEncode({
         'email': email,
         'otp': otp,
@@ -497,27 +763,43 @@ class AuthService {
   }
 
   // ==========================================
-  // REGISTRATION
+  // LEGACY REGISTRATION METHOD
+  //
+  // Retained for source compatibility.
+  // Registration still requires OTP, CAPTCHA,
+  // and security questions.
   // ==========================================
 
   Future<void> register({
     required String fullName,
     required String email,
     required String password,
+    String role = roleCustomer,
+    String? otp,
+    List<Map<String, String>>? securityQuestions,
+    String? captchaId,
+    String? captchaAnswer,
   }) async {
-    final res = await http.post(
-      Uri.parse('$baseUrl/auth/register'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'full_name': fullName,
-        'email': email,
-        'password': password,
-      }),
-    );
-
-    if (res.statusCode != 201) {
-      throw Exception(_errorMessage(res));
+    if (otp == null ||
+        securityQuestions == null ||
+        captchaId == null ||
+        captchaAnswer == null) {
+      throw Exception(
+        'Complete OTP, CAPTCHA, and security question '
+        'verification before registering.',
+      );
     }
+
+    await verifyOtpAndRegister(
+      email: email,
+      otp: otp,
+      fullName: fullName,
+      password: password,
+      securityQuestions: securityQuestions,
+      captchaId: captchaId,
+      captchaAnswer: captchaAnswer,
+      role: role,
+    );
   }
 
   // ==========================================
@@ -532,7 +814,9 @@ class AuthService {
   }) async {
     final res = await http.post(
       Uri.parse('$baseUrl/auth/login'),
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: jsonEncode({
         'email': email,
         'password': password,
@@ -548,11 +832,27 @@ class AuthService {
     final data =
         jsonDecode(res.body) as Map<String, dynamic>;
 
+    // Clear any previous account permissions.
+
+    currentUserRole = null;
+    _profileVerified = false;
+
     token = data['access_token'] as String;
+
+    if (!isLoggedIn) {
+      await logout();
+
+      throw Exception(
+        'Invalid or expired login session.',
+      );
+    }
 
     final prefs = await SharedPreferences.getInstance();
 
-    await prefs.setString(_tokenKey, token!);
+    await prefs.setString(
+      _tokenKey,
+      token!,
+    );
 
     await _saveProfile(
       data['full_name'] as String?,
@@ -560,7 +860,21 @@ class AuthService {
       null,
     );
 
-    await refreshProfile();
+    // Retrieve the current role from PostgreSQL
+    // through the backend's /auth/me endpoint.
+
+    final profileLoaded = await refreshProfile();
+
+    if (!profileLoaded || !isProfileVerified) {
+      if (token != null) {
+        await logout();
+      }
+
+      throw Exception(
+        'Unable to verify account permissions. '
+        'Please check the server and log in again.',
+      );
+    }
 
     onSessionChanged?.call();
   }
@@ -571,9 +885,32 @@ class AuthService {
 
   String _errorMessage(http.Response res) {
     try {
-      final detail = jsonDecode(res.body)['detail'];
+      final decoded = jsonDecode(res.body);
 
-      if (detail is String) return detail;
+      if (decoded is Map) {
+        final detail = decoded['detail'];
+
+        if (detail is String) {
+          return detail;
+        }
+
+        // Handle FastAPI validation error responses.
+
+        if (detail is List) {
+          final messages = detail
+              .whereType<Map>()
+              .map(
+                (item) =>
+                    item['msg']?.toString() ??
+                    'Invalid input',
+              )
+              .join('\n');
+
+          if (messages.isNotEmpty) {
+            return messages;
+          }
+        }
+      }
     } catch (_) {}
 
     return 'Request failed (${res.statusCode})';

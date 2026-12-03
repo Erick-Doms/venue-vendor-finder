@@ -6,77 +6,26 @@ import 'package:latlong2/latlong.dart';
 
 import 'package:venue_vendor_finder/core/theme/app_theme.dart';
 import 'package:venue_vendor_finder/data/models/vendor.dart';
+import 'package:venue_vendor_finder/data/services/auth_service.dart';
 import 'package:venue_vendor_finder/data/services/local_data_service.dart';
 import 'package:venue_vendor_finder/features/map/location_picker_screen.dart';
 import 'package:venue_vendor_finder/features/vendors/vendor_detail_screen.dart';
+
+// ==========================================================
+// VENDOR LIST SCREEN
+// ==========================================================
 
 class VendorListScreen extends StatefulWidget {
   const VendorListScreen({super.key});
 
   @override
-  State<VendorListScreen> createState() => _VendorListScreenState();
+  State<VendorListScreen> createState() =>
+      _VendorListScreenState();
 }
 
-class _VendorListScreenState extends State<VendorListScreen> {
+class _VendorListScreenState
+    extends State<VendorListScreen> {
   final _service = LocalDataService();
-  final _searchController = TextEditingController();
-
-  late Future<List<Vendor>> _vendorsFuture;
-
-  String _query = '';
-  String _category = 'ALL';
-
-  @override
-  void initState() {
-    super.initState();
-    _vendorsFuture = _service.loadVendors();
-  }
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  // ==========================================================
-  // RELOAD VENDORS
-  // ==========================================================
-
-  Future<void> _reloadVendors() async {
-    if (!mounted) return;
-
-    final future = _service.loadVendors();
-
-    setState(() {
-      _vendorsFuture = future;
-    });
-
-    try {
-      await future;
-    } catch (_) {
-      // FutureBuilder handles the error.
-    }
-  }
-
-  // ==========================================================
-  // CATEGORY LABELS
-  // ==========================================================
-
-  String _formatCategoryLabel(String category) {
-    if (category == 'ALL') {
-      return 'All Categories';
-    }
-
-    return category
-        .split('_')
-        .map(
-          (w) => w.isEmpty
-              ? ''
-              : '${w[0].toUpperCase()}'
-                  '${w.substring(1).toLowerCase()}',
-        )
-        .join(' ');
-  }
 
   IconData _iconForCategory(String category) {
     switch (category) {
@@ -126,29 +75,200 @@ class _VendorListScreenState extends State<VendorListScreen> {
     }
   }
 
-  // ==========================================================
-  // BUSINESS SUBMISSION
-  // ==========================================================
+  @override
+  Widget build(BuildContext context) {
+    return ListingDirectory<Vendor>(
+      service: _service,
+      isVenue: false,
+      loadItems: _service.loadVendors,
 
-  Future<void> _openListBusinessDialog() async {
-    final created = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _ListBusinessDialog(service: _service),
-    );
+      filters: (items) => [
+        'ALL',
+        ...items.map((v) => v.category).toSet(),
+      ],
 
-    if (created == true && mounted) {
-      _reloadVendors();
+      filterLabel: (value) => value == 'ALL'
+          ? 'All Categories'
+          : formatListingLabel(value),
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Your small business was submitted for admin approval. '
-            'It will appear in the directory and map once approved.',
-          ),
-          behavior: SnackBarBehavior.floating,
+      filterIcon: _iconForCategory,
+
+      matchesFilter: (vendor, value) =>
+          value == 'ALL' ||
+          vendor.category == value,
+
+      matchesSearch: (vendor, query) {
+        return vendor.businessName
+                .toLowerCase()
+                .contains(query) ||
+            vendor.city.toLowerCase().contains(query) ||
+            vendor.province.toLowerCase().contains(query) ||
+            vendor.category.toLowerCase().contains(query) ||
+            formatListingLabel(vendor.category)
+                .toLowerCase()
+                .contains(query) ||
+            (vendor.description ?? '')
+                .toLowerCase()
+                .contains(query);
+      },
+
+      itemData: (vendor) => DirectoryListingData(
+        name: vendor.businessName,
+        description:
+            (vendor.description ?? '').trim().isNotEmpty
+                ? vendor.description!
+                : 'Local event supplier listed in the Caraga directory.',
+        location: '${vendor.city}, ${vendor.province}',
+        typeLabel: formatListingLabel(vendor.category),
+        imageUrl: LocalDataService.resolveImageUrl(
+          vendor.imageUrl,
         ),
-      );
+        accentColor: _accentForCategory(vendor.category),
+        icon: _iconForCategory(vendor.category),
+      ),
+
+      onOpen: (context, vendor) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => VendorDetailScreen(
+              vendor: vendor,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+// ==========================================================
+// SHARED LABEL FORMATTER
+// USED BY VENDOR AND VENUE DIRECTORIES
+// ==========================================================
+
+String formatListingLabel(String value) {
+  return value
+      .split('_')
+      .map(
+        (word) => word.isEmpty
+            ? ''
+            : '${word[0].toUpperCase()}'
+                '${word.substring(1).toLowerCase()}',
+      )
+      .join(' ');
+}
+
+// ==========================================================
+// SHARED DIRECTORY ITEM DATA
+// ==========================================================
+
+class DirectoryListingData {
+  final String name;
+  final String description;
+  final String location;
+  final String typeLabel;
+  final String? imageUrl;
+  final Color accentColor;
+  final IconData icon;
+  final String? capacity;
+  final String? priceRange;
+
+  const DirectoryListingData({
+    required this.name,
+    required this.description,
+    required this.location,
+    required this.typeLabel,
+    required this.imageUrl,
+    required this.accentColor,
+    required this.icon,
+    this.capacity,
+    this.priceRange,
+  });
+}
+
+// ==========================================================
+// SHARED RESPONSIVE DIRECTORY
+// ==========================================================
+
+class ListingDirectory<T> extends StatefulWidget {
+  final LocalDataService service;
+  final bool isVenue;
+
+  final Future<List<T>> Function() loadItems;
+  final List<String> Function(List<T>) filters;
+  final String Function(String) filterLabel;
+  final IconData Function(String) filterIcon;
+  final bool Function(T, String) matchesFilter;
+  final bool Function(T, String) matchesSearch;
+
+  final DirectoryListingData Function(T) itemData;
+  final void Function(BuildContext, T) onOpen;
+
+  const ListingDirectory({
+    super.key,
+    required this.service,
+    required this.isVenue,
+    required this.loadItems,
+    required this.filters,
+    required this.filterLabel,
+    required this.filterIcon,
+    required this.matchesFilter,
+    required this.matchesSearch,
+    required this.itemData,
+    required this.onOpen,
+  });
+
+  @override
+  State<ListingDirectory<T>> createState() =>
+      _ListingDirectoryState<T>();
+}
+
+class _ListingDirectoryState<T>
+    extends State<ListingDirectory<T>> {
+  final _searchController = TextEditingController();
+
+  late Future<List<T>> _itemsFuture;
+
+  String _query = '';
+  String _selectedFilter = 'ALL';
+
+  bool get _isVenue => widget.isVenue;
+
+  String get _plural =>
+      _isVenue ? 'venues' : 'vendors';
+
+  // ========================================================
+  // ROLE-BASED ACCESS CONTROL
+  // ========================================================
+
+  bool get _canSubmit => _isVenue
+      ? AuthService.canAddVenue
+      : AuthService.canAddVendor;
+
+  @override
+  void initState() {
+    super.initState();
+    _itemsFuture = widget.loadItems();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _reload() async {
+    if (!mounted) return;
+
+    final future = widget.loadItems();
+
+    setState(() {
+      _itemsFuture = future;
+    });
+
+    try {
+      await future;
+    } catch (_) {
+      // FutureBuilder displays the error.
     }
   }
 
@@ -157,22 +277,69 @@ class _VendorListScreenState extends State<VendorListScreen> {
 
     setState(() {
       _query = '';
-      _category = 'ALL';
+      _selectedFilter = 'ALL';
     });
   }
 
-  // ==========================================================
-  // MAIN VENDOR DIRECTORY
-  // ==========================================================
+  // ========================================================
+  // OWNER-ONLY SUBMISSION DIALOG
+  // ========================================================
+
+  Future<void> _openSubmissionDialog() async {
+    if (!_canSubmit) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _isVenue
+                ? 'Venue Owner access required.'
+                : 'Vendor Owner access required.',
+          ),
+        ),
+      );
+
+      return;
+    }
+
+    final created = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ListingSubmissionDialog(
+        service: widget.service,
+        isVenue: _isVenue,
+      ),
+    );
+
+    if (created == true && mounted) {
+      _reload();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _isVenue
+                ? 'Your venue was submitted for admin approval. '
+                    'Track its status in My Listings.'
+                : 'Your business was submitted for admin approval. '
+                    'Track its status in My Listings.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  // ========================================================
+  // MAIN DIRECTORY
+  // ========================================================
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.background,
-      body: FutureBuilder<List<Vendor>>(
-        future: _vendorsFuture,
+      body: FutureBuilder<List<T>>(
+        future: _itemsFuture,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
+          if (snapshot.connectionState ==
+              ConnectionState.waiting) {
             return const Center(
               child: CircularProgressIndicator(
                 color: AppTheme.primary,
@@ -184,73 +351,81 @@ class _VendorListScreenState extends State<VendorListScreen> {
             return _buildErrorState(snapshot.error);
           }
 
-          final allVendors = snapshot.data ?? <Vendor>[];
+          final items = snapshot.data ?? <T>[];
 
-          final categories = <String>{
-            'ALL',
-            ...allVendors.map((v) => v.category),
-          }.toList();
+          final filters = widget.filters(items);
 
-          final activeCategory = categories.contains(_category)
-              ? _category
-              : 'ALL';
+          final activeFilter =
+              filters.contains(_selectedFilter)
+                  ? _selectedFilter
+                  : 'ALL';
 
-          final q = _query.trim().toLowerCase();
+          final query =
+              _query.trim().toLowerCase();
 
-          final filtered = allVendors.where((vendor) {
-            final matchesCategory =
-                activeCategory == 'ALL' ||
-                vendor.category == activeCategory;
-
-            final matchesQuery =
-                q.isEmpty ||
-                vendor.businessName.toLowerCase().contains(q) ||
-                vendor.city.toLowerCase().contains(q) ||
-                vendor.province.toLowerCase().contains(q) ||
-                vendor.category.toLowerCase().contains(q) ||
-                _formatCategoryLabel(vendor.category)
-                    .toLowerCase()
-                    .contains(q) ||
-                (vendor.description ?? '').toLowerCase().contains(q);
-
-            return matchesCategory && matchesQuery;
+          final filtered = items.where((item) {
+            return widget.matchesFilter(
+                  item,
+                  activeFilter,
+                ) &&
+                (query.isEmpty ||
+                    widget.matchesSearch(
+                      item,
+                      query,
+                    ));
           }).toList();
 
           return RefreshIndicator(
-            onRefresh: _reloadVendors,
+            onRefresh: _reload,
             color: AppTheme.primary,
             backgroundColor: AppTheme.surface,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final isWide = constraints.maxWidth >= 900;
-                final horizontalPadding = isWide ? 28.0 : 16.0;
+                if (!constraints.maxWidth.isFinite ||
+                    constraints.maxWidth < 100 ||
+                    constraints.maxHeight < 60) {
+                  return const SizedBox.shrink();
+                }
 
-                final crossAxisCount = constraints.maxWidth >= 1200
-                    ? 3
-                    : constraints.maxWidth >= 700
-                        ? 2
-                        : 1;
+                final isWide =
+                    constraints.maxWidth >= 900;
+
+                final horizontalPadding =
+                    isWide ? 28.0 : 16.0;
+
+                final crossAxisCount =
+                    constraints.maxWidth >= 1200
+                        ? 3
+                        : constraints.maxWidth >= 700
+                            ? 2
+                            : 1;
 
                 const gridSpacing = 16.0;
 
                 final cardWidth =
                     (constraints.maxWidth -
-                        horizontalPadding * 2 -
-                        gridSpacing * (crossAxisCount - 1)) /
-                    crossAxisCount;
+                            horizontalPadding * 2 -
+                            gridSpacing *
+                                (crossAxisCount - 1)) /
+                        crossAxisCount;
 
-                // Uniform 3:2 photo dimensions.
-                final photoHeight = cardWidth * (2 / 3);
+                final photoHeight =
+                    cardWidth * (2 / 3);
 
                 final textScale =
-                    (MediaQuery.textScalerOf(context).scale(14) / 14)
+                    (MediaQuery.textScalerOf(context)
+                                .scale(14) /
+                            14)
                         .clamp(1.0, 4.0)
                         .toDouble();
 
-                final cardHeight = photoHeight + 205 * textScale;
+                final cardHeight = photoHeight +
+                    (_isVenue ? 245 : 205) *
+                        textScale;
 
                 return CustomScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
+                  physics:
+                      const AlwaysScrollableScrollPhysics(),
                   slivers: [
                     SliverToBoxAdapter(
                       child: Padding(
@@ -261,23 +436,24 @@ class _VendorListScreenState extends State<VendorListScreen> {
                           12,
                         ),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          crossAxisAlignment:
+                              CrossAxisAlignment.stretch,
                           children: [
                             _buildDirectoryHeader(
                               isWide: isWide,
-                              total: allVendors.length,
+                              total: items.length,
                             ),
                             const SizedBox(height: 18),
                             _buildSearchField(),
                             const SizedBox(height: 12),
-                            _buildCategoryFilters(
-                              categories,
-                              activeCategory,
+                            _buildFilters(
+                              filters,
+                              activeFilter,
                             ),
                             const SizedBox(height: 12),
                             _buildResultsHeader(
                               filtered.length,
-                              allVendors.length,
+                              items.length,
                             ),
                           ],
                         ),
@@ -298,39 +474,36 @@ class _VendorListScreenState extends State<VendorListScreen> {
                           24,
                         ),
                         sliver: SliverGrid(
-                          delegate: SliverChildBuilderDelegate(
+                          delegate:
+                              SliverChildBuilderDelegate(
                             (context, index) {
-                              final vendor = filtered[index];
+                              final item =
+                                  filtered[index];
 
-                              return _VendorCard(
-                                vendor: vendor,
+                              return DirectoryListingCard(
+                                data: widget.itemData(item),
                                 photoHeight: photoHeight,
-                                accentColor: _accentForCategory(
-                                  vendor.category,
-                                ),
-                                icon: _iconForCategory(vendor.category),
-                                categoryLabel: _formatCategoryLabel(
-                                  vendor.category,
-                                ),
                                 onTap: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => VendorDetailScreen(
-                                        vendor: vendor,
-                                      ),
-                                    ),
+                                  widget.onOpen(
+                                    context,
+                                    item,
                                   );
                                 },
                               );
                             },
-                            childCount: filtered.length,
+                            childCount:
+                                filtered.length,
                           ),
                           gridDelegate:
                               SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: crossAxisCount,
-                            mainAxisSpacing: gridSpacing,
-                            crossAxisSpacing: gridSpacing,
-                            mainAxisExtent: cardHeight,
+                            crossAxisCount:
+                                crossAxisCount,
+                            mainAxisSpacing:
+                                gridSpacing,
+                            crossAxisSpacing:
+                                gridSpacing,
+                            mainAxisExtent:
+                                cardHeight,
                           ),
                         ),
                       ),
@@ -344,20 +517,25 @@ class _VendorListScreenState extends State<VendorListScreen> {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // DIRECTORY HEADER
-  // ==========================================================
+  // ========================================================
 
   Widget _buildDirectoryHeader({
     required bool isWide,
     required int total,
   }) {
+    final canSubmit = _canSubmit;
+
     final content = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment:
+          CrossAxisAlignment.start,
       children: [
-        const Text(
-          'DISCOVER LOCAL BUSINESSES',
-          style: TextStyle(
+        Text(
+          _isVenue
+              ? 'DISCOVER LOCAL EVENT SPACES'
+              : 'DISCOVER LOCAL BUSINESSES',
+          style: const TextStyle(
             fontSize: 10,
             fontWeight: FontWeight.w800,
             letterSpacing: 1.4,
@@ -366,7 +544,9 @@ class _VendorListScreenState extends State<VendorListScreen> {
         ),
         const SizedBox(height: 6),
         Text(
-          'Caraga Event Vendors',
+          _isVenue
+              ? 'Caraga Event Venues'
+              : 'Caraga Event Vendors',
           style: TextStyle(
             fontSize: isWide ? 29 : 23,
             fontWeight: FontWeight.w800,
@@ -376,7 +556,9 @@ class _VendorListScreenState extends State<VendorListScreen> {
         ),
         const SizedBox(height: 5),
         Text(
-          '$total local suppliers & small businesses across Region XIII',
+          _isVenue
+              ? '$total resorts, halls & event spaces across Region XIII'
+              : '$total local suppliers & small businesses across Region XIII',
           style: const TextStyle(
             fontSize: 12.5,
             color: AppTheme.textMuted,
@@ -387,12 +569,18 @@ class _VendorListScreenState extends State<VendorListScreen> {
     );
 
     final action = ElevatedButton.icon(
-      onPressed: _openListBusinessDialog,
-      icon: const Icon(
-        Icons.add_business_rounded,
+      onPressed: _openSubmissionDialog,
+      icon: Icon(
+        _isVenue
+            ? Icons.add_location_alt_rounded
+            : Icons.add_business_rounded,
         size: 19,
       ),
-      label: const Text('List Your Business'),
+      label: Text(
+        _isVenue
+            ? 'List Your Venue'
+            : 'List Your Business',
+      ),
       style: ElevatedButton.styleFrom(
         backgroundColor: AppTheme.primary,
         foregroundColor: Colors.white,
@@ -409,35 +597,48 @@ class _VendorListScreenState extends State<VendorListScreen> {
     );
 
     return Container(
-      padding: EdgeInsets.all(isWide ? 24 : 16),
+      padding: EdgeInsets.all(
+        isWide ? 24 : 16,
+      ),
       decoration: BoxDecoration(
         gradient: AppTheme.softGradient,
         borderRadius: AppTheme.largeRadius,
-        border: Border.all(color: AppTheme.border),
+        border: Border.all(
+          color: AppTheme.border,
+        ),
         boxShadow: AppTheme.softShadow,
       ),
       child: isWide
           ? Row(
               children: [
                 Expanded(child: content),
-                const SizedBox(width: 20),
-                action,
+
+                // RBAC: Hide button for unauthorized roles.
+                if (canSubmit) ...[
+                  const SizedBox(width: 20),
+                  action,
+                ],
               ],
             )
           : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              crossAxisAlignment:
+                  CrossAxisAlignment.stretch,
               children: [
                 content,
-                const SizedBox(height: 15),
-                action,
+
+                // RBAC: Mobile button restriction.
+                if (canSubmit) ...[
+                  const SizedBox(height: 15),
+                  action,
+                ],
               ],
             ),
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // SEARCH FIELD
-  // ==========================================================
+  // ========================================================
 
   Widget _buildSearchField() {
     return Container(
@@ -455,7 +656,9 @@ class _VendorListScreenState extends State<VendorListScreen> {
           color: AppTheme.textDark,
         ),
         decoration: InputDecoration(
-          hintText: 'Search vendor, city, or service...',
+          hintText: _isVenue
+              ? 'Search venue, city, or venue type...'
+              : 'Search vendor, city, or service...',
           hintStyle: const TextStyle(
             fontSize: 13,
             color: AppTheme.textMuted,
@@ -468,24 +671,35 @@ class _VendorListScreenState extends State<VendorListScreen> {
           suffixIcon: _query.isNotEmpty
               ? IconButton(
                   tooltip: 'Clear search',
-                  icon: const Icon(Icons.close_rounded, size: 18),
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                  ),
                   onPressed: () {
                     _searchController.clear();
-                    setState(() => _query = '');
+
+                    setState(() {
+                      _query = '';
+                    });
                   },
                 )
               : null,
           filled: true,
           fillColor: AppTheme.surface,
-          contentPadding: const EdgeInsets.symmetric(
+          contentPadding:
+              const EdgeInsets.symmetric(
             horizontal: 16,
             vertical: 15,
           ),
-          enabledBorder: const OutlineInputBorder(
+          enabledBorder:
+              const OutlineInputBorder(
             borderRadius: AppTheme.mediumRadius,
-            borderSide: BorderSide(color: AppTheme.border),
+            borderSide: BorderSide(
+              color: AppTheme.border,
+            ),
           ),
-          focusedBorder: const OutlineInputBorder(
+          focusedBorder:
+              const OutlineInputBorder(
             borderRadius: AppTheme.mediumRadius,
             borderSide: BorderSide(
               color: AppTheme.primary,
@@ -497,36 +711,43 @@ class _VendorListScreenState extends State<VendorListScreen> {
     );
   }
 
-  // ==========================================================
-  // CATEGORY FILTERS
-  // ==========================================================
+  // ========================================================
+  // CATEGORY AND CITY FILTERS
+  // ========================================================
 
-  Widget _buildCategoryFilters(
-    List<String> categories,
-    String activeCategory,
+  Widget _buildFilters(
+    List<String> filters,
+    String activeFilter,
   ) {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [
-          for (final category in categories)
+          for (final filter in filters)
             Padding(
-              padding: const EdgeInsets.only(right: 8),
+              padding: const EdgeInsets.only(
+                right: 8,
+              ),
               child: ChoiceChip(
-                label: Text(_formatCategoryLabel(category)),
+                label: Text(
+                  widget.filterLabel(filter),
+                ),
                 avatar: Icon(
-                  category == 'ALL'
+                  filter == 'ALL'
                       ? Icons.apps_rounded
-                      : _iconForCategory(category),
+                      : widget.filterIcon(filter),
                   size: 16,
-                  color: activeCategory == category
+                  color: activeFilter == filter
                       ? Colors.white
                       : AppTheme.primary,
                 ),
-                selected: activeCategory == category,
+                selected:
+                    activeFilter == filter,
                 showCheckmark: false,
                 onSelected: (_) {
-                  setState(() => _category = category);
+                  setState(() {
+                    _selectedFilter = filter;
+                  });
                 },
                 selectedColor: AppTheme.primary,
                 backgroundColor: AppTheme.surface,
@@ -534,21 +755,24 @@ class _VendorListScreenState extends State<VendorListScreen> {
                 labelStyle: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
-                  color: activeCategory == category
+                  color: activeFilter == filter
                       ? Colors.white
                       : AppTheme.textBody,
                 ),
-                padding: const EdgeInsets.symmetric(
+                padding:
+                    const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 8,
                 ),
                 side: BorderSide(
-                  color: activeCategory == category
+                  color: activeFilter == filter
                       ? AppTheme.primary
                       : AppTheme.border,
                 ),
-                shape: const RoundedRectangleBorder(
-                  borderRadius: AppTheme.pillRadius,
+                shape:
+                    const RoundedRectangleBorder(
+                  borderRadius:
+                      AppTheme.pillRadius,
                 ),
               ),
             ),
@@ -557,22 +781,27 @@ class _VendorListScreenState extends State<VendorListScreen> {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // RESULTS HEADER
-  // ==========================================================
+  // ========================================================
 
-  Widget _buildResultsHeader(int filtered, int total) {
+  Widget _buildResultsHeader(
+    int filtered,
+    int total,
+  ) {
     return Row(
       children: [
-        const Icon(
-          Icons.storefront_outlined,
+        Icon(
+          _isVenue
+              ? Icons.apartment_outlined
+              : Icons.storefront_outlined,
           size: 17,
           color: AppTheme.primary,
         ),
         const SizedBox(width: 7),
         Expanded(
           child: Text(
-            '$filtered of $total vendors',
+            '$filtered of $total $_plural',
             style: const TextStyle(
               color: AppTheme.textBody,
               fontSize: 12,
@@ -580,7 +809,8 @@ class _VendorListScreenState extends State<VendorListScreen> {
             ),
           ),
         ),
-        if (_query.isNotEmpty || _category != 'ALL')
+        if (_query.isNotEmpty ||
+            _selectedFilter != 'ALL')
           TextButton(
             onPressed: _clearFilters,
             child: const Text(
@@ -590,8 +820,8 @@ class _VendorListScreenState extends State<VendorListScreen> {
           )
         else
           IconButton(
-            tooltip: 'Refresh vendors',
-            onPressed: _reloadVendors,
+            tooltip: 'Refresh $_plural',
+            onPressed: _reload,
             icon: const Icon(
               Icons.refresh_rounded,
               size: 20,
@@ -602,9 +832,9 @@ class _VendorListScreenState extends State<VendorListScreen> {
     );
   }
 
-  // ==========================================================
-  // ERROR AND EMPTY STATES
-  // ==========================================================
+  // ========================================================
+  // ERROR STATE
+  // ========================================================
 
   Widget _buildErrorState(Object? error) {
     return Center(
@@ -619,9 +849,9 @@ class _VendorListScreenState extends State<VendorListScreen> {
               color: AppTheme.textMuted,
             ),
             const SizedBox(height: 14),
-            const Text(
-              'Could not load vendors',
-              style: TextStyle(
+            Text(
+              'Could not load $_plural',
+              style: const TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.w800,
                 color: AppTheme.textDark,
@@ -638,8 +868,10 @@ class _VendorListScreenState extends State<VendorListScreen> {
             ),
             const SizedBox(height: 18),
             ElevatedButton.icon(
-              onPressed: _reloadVendors,
-              icon: const Icon(Icons.refresh_rounded),
+              onPressed: _reload,
+              icon: const Icon(
+                Icons.refresh_rounded,
+              ),
               label: const Text('Retry'),
             ),
           ],
@@ -647,6 +879,10 @@ class _VendorListScreenState extends State<VendorListScreen> {
       ),
     );
   }
+
+  // ========================================================
+  // EMPTY STATE
+  // ========================================================
 
   Widget _buildEmptyState() {
     return Center(
@@ -668,19 +904,21 @@ class _VendorListScreenState extends State<VendorListScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            const Text(
-              'No vendors found',
-              style: TextStyle(
+            Text(
+              'No $_plural found',
+              style: const TextStyle(
                 fontSize: 19,
                 fontWeight: FontWeight.w800,
                 color: AppTheme.textDark,
               ),
             ),
             const SizedBox(height: 6),
-            const Text(
-              'Try another keyword or category.',
+            Text(
+              _isVenue
+                  ? 'Try another keyword or city.'
+                  : 'Try another keyword or category.',
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: const TextStyle(
                 color: AppTheme.textMuted,
                 fontSize: 13,
               ),
@@ -688,7 +926,9 @@ class _VendorListScreenState extends State<VendorListScreen> {
             const SizedBox(height: 16),
             OutlinedButton(
               onPressed: _clearFilters,
-              child: const Text('Clear filters'),
+              child: const Text(
+                'Clear filters',
+              ),
             ),
           ],
         ),
@@ -697,30 +937,25 @@ class _VendorListScreenState extends State<VendorListScreen> {
   }
 }
 
-// ============================================================
-// PREMIUM VENDOR CARD
-// ============================================================
+// ==========================================================
+// SHARED PREMIUM LISTING CARD
+// ==========================================================
 
-class _VendorCard extends StatelessWidget {
-  final Vendor vendor;
-  final Color accentColor;
-  final IconData icon;
-  final String categoryLabel;
+class DirectoryListingCard extends StatelessWidget {
+  final DirectoryListingData data;
   final double photoHeight;
   final VoidCallback onTap;
 
-  const _VendorCard({
-    required this.vendor,
-    required this.accentColor,
-    required this.icon,
-    required this.categoryLabel,
+  const DirectoryListingCard({
+    super.key,
+    required this.data,
     required this.photoHeight,
     required this.onTap,
   });
 
-  // ==========================================================
+  // ========================================================
   // FALLBACK PHOTO
-  // ==========================================================
+  // ========================================================
 
   Widget _buildFallbackBanner() {
     return Container(
@@ -736,12 +971,14 @@ class _VendorCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
-                color: accentColor.withValues(alpha: 0.10),
+                color: data.accentColor.withValues(
+                  alpha: 0.10,
+                ),
                 shape: BoxShape.circle,
               ),
               child: Icon(
-                icon,
-                color: accentColor,
+                data.icon,
+                color: data.accentColor,
                 size: 38,
               ),
             ),
@@ -759,9 +996,9 @@ class _VendorCard extends StatelessWidget {
     );
   }
 
-  // ==========================================================
-  // FULL ORIGINAL IMAGE VIEWER
-  // ==========================================================
+  // ========================================================
+  // FULLSCREEN ORIGINAL PHOTO VIEWER
+  // ========================================================
 
   void _openFullPhoto(
     BuildContext context,
@@ -771,7 +1008,8 @@ class _VendorCard extends StatelessWidget {
       context: context,
       barrierColor: Colors.black87,
       builder: (dialogContext) {
-        final screenSize = MediaQuery.sizeOf(dialogContext);
+        final screenSize =
+            MediaQuery.sizeOf(dialogContext);
 
         return Dialog(
           backgroundColor: AppTheme.primaryDark,
@@ -787,9 +1025,16 @@ class _VendorCard extends StatelessWidget {
             child: Column(
               children: [
                 Container(
-                  padding: const EdgeInsets.fromLTRB(18, 10, 8, 10),
+                  padding:
+                      const EdgeInsets.fromLTRB(
+                    18,
+                    10,
+                    8,
+                    10,
+                  ),
                   decoration: const BoxDecoration(
-                    gradient: AppTheme.primaryGradient,
+                    gradient:
+                        AppTheme.primaryGradient,
                   ),
                   child: Row(
                     children: [
@@ -801,23 +1046,32 @@ class _VendorCard extends StatelessWidget {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment:
+                              CrossAxisAlignment
+                                  .start,
                           children: [
                             Text(
-                              vendor.businessName,
+                              data.name,
                               maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              overflow:
+                                  TextOverflow
+                                      .ellipsis,
+                              style:
+                                  const TextStyle(
                                 color: Colors.white,
                                 fontSize: 15,
-                                fontWeight: FontWeight.w800,
+                                fontWeight:
+                                    FontWeight.w800,
                               ),
                             ),
-                            const SizedBox(height: 4),
+                            const SizedBox(
+                              height: 4,
+                            ),
                             const Text(
-                              'Original business photo',
+                              'Original listing photo',
                               style: TextStyle(
-                                color: Color(0xFFB5D8CC),
+                                color:
+                                    Color(0xFFB5D8CC),
                                 fontSize: 11,
                               ),
                             ),
@@ -827,7 +1081,9 @@ class _VendorCard extends StatelessWidget {
                       IconButton(
                         tooltip: 'Close photo',
                         onPressed: () {
-                          Navigator.of(dialogContext).pop();
+                          Navigator.of(
+                            dialogContext,
+                          ).pop();
                         },
                         icon: const Icon(
                           Icons.close_rounded,
@@ -837,11 +1093,10 @@ class _VendorCard extends StatelessWidget {
                     ],
                   ),
                 ),
-
-                // Full original image without cropping.
                 Expanded(
                   child: ColoredBox(
-                    color: const Color(0xFF091D19),
+                    color:
+                        const Color(0xFF091D19),
                     child: InteractiveViewer(
                       minScale: 1,
                       maxScale: 5,
@@ -851,22 +1106,27 @@ class _VendorCard extends StatelessWidget {
                         child: Image.network(
                           imageUrl,
                           fit: BoxFit.contain,
-                          alignment: Alignment.center,
-                          filterQuality: FilterQuality.high,
-                          loadingBuilder: (
-                            context,
-                            child,
-                            progress,
-                          ) {
-                            if (progress == null) return child;
+                          alignment:
+                              Alignment.center,
+                          filterQuality:
+                              FilterQuality.high,
+                          loadingBuilder:
+                              (context, child,
+                                  progress) {
+                            if (progress == null) {
+                              return child;
+                            }
 
                             return const Center(
-                              child: CircularProgressIndicator(
-                                color: AppTheme.primaryLight,
+                              child:
+                                  CircularProgressIndicator(
+                                color: AppTheme
+                                    .primaryLight,
                               ),
                             );
                           },
-                          errorBuilder: (_, _, _) {
+                          errorBuilder:
+                              (_, _, _) {
                             return const Center(
                               child: Text(
                                 'Unable to load photo',
@@ -881,11 +1141,11 @@ class _VendorCard extends StatelessWidget {
                     ),
                   ),
                 ),
-
                 const Padding(
                   padding: EdgeInsets.all(12),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisAlignment:
+                        MainAxisAlignment.center,
                     children: [
                       Icon(
                         Icons.zoom_in_rounded,
@@ -896,9 +1156,11 @@ class _VendorCard extends StatelessWidget {
                       Flexible(
                         child: Text(
                           'Pinch or scroll to zoom the photo',
-                          textAlign: TextAlign.center,
+                          textAlign:
+                              TextAlign.center,
                           style: TextStyle(
-                            color: Color(0xFFB5D8CC),
+                            color:
+                                Color(0xFFB5D8CC),
                             fontSize: 11,
                           ),
                         ),
@@ -914,15 +1176,15 @@ class _VendorCard extends StatelessWidget {
     );
   }
 
-  // ==========================================================
-  // UNIFORM 3:2 VENDOR PHOTO
-  // ==========================================================
+  // ========================================================
+  // UNIFORM 3:2 PHOTO
+  // ========================================================
 
-  Widget _buildVendorPhoto(
-    BuildContext context,
-    String? resolvedUrl,
-  ) {
-    if (resolvedUrl == null || resolvedUrl.trim().isEmpty) {
+  Widget _buildPhoto(BuildContext context) {
+    final imageUrl = data.imageUrl;
+
+    if (imageUrl == null ||
+        imageUrl.trim().isEmpty) {
       return _buildFallbackBanner();
     }
 
@@ -935,31 +1197,34 @@ class _VendorCard extends StatelessWidget {
           ColoredBox(
             color: AppTheme.surfaceContainer,
             child: Image.network(
-              resolvedUrl,
+              imageUrl,
               width: double.infinity,
               height: photoHeight,
               fit: BoxFit.cover,
               alignment: Alignment.center,
               filterQuality: FilterQuality.medium,
-              loadingBuilder: (context, child, loadingProgress) {
-                if (loadingProgress == null) return child;
+              loadingBuilder:
+                  (context, child, progress) {
+                if (progress == null) {
+                  return child;
+                }
 
                 return const Center(
                   child: SizedBox(
                     width: 24,
                     height: 24,
-                    child: CircularProgressIndicator(
+                    child:
+                        CircularProgressIndicator(
                       color: AppTheme.primary,
                       strokeWidth: 2,
                     ),
                   ),
                 );
               },
-              errorBuilder: (_, _, _) => _buildFallbackBanner(),
+              errorBuilder: (_, _, _) =>
+                  _buildFallbackBanner(),
             ),
           ),
-
-          // Subtle gradient behind the fullscreen button.
           Positioned(
             top: 0,
             left: 0,
@@ -980,28 +1245,33 @@ class _VendorCard extends StatelessWidget {
               ),
             ),
           ),
-
           Positioned(
             top: 10,
             right: 10,
             child: Material(
               color: const Color(0xC9033B35),
-              borderRadius: AppTheme.smallRadius,
+              borderRadius:
+                  AppTheme.smallRadius,
               child: IconButton(
                 tooltip: 'View full photo',
                 onPressed: () {
-                  _openFullPhoto(context, resolvedUrl);
+                  _openFullPhoto(
+                    context,
+                    imageUrl,
+                  );
                 },
                 icon: const Icon(
                   Icons.fullscreen_rounded,
                   color: Colors.white,
                   size: 23,
                 ),
-                constraints: const BoxConstraints(
+                constraints:
+                    const BoxConstraints(
                   minWidth: 44,
                   minHeight: 44,
                 ),
-                padding: const EdgeInsets.all(8),
+                padding:
+                    const EdgeInsets.all(8),
               ),
             ),
           ),
@@ -1010,12 +1280,11 @@ class _VendorCard extends StatelessWidget {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // DIRECTORY LISTING BADGE
   //
-  // Indicates directory inclusion only.
-  // Does not imply official verification or accreditation.
-  // ==========================================================
+  // Does not represent government accreditation.
+  // ========================================================
 
   Widget _buildListingBadge() {
     return Container(
@@ -1049,20 +1318,45 @@ class _VendorCard extends StatelessWidget {
     );
   }
 
-  // ==========================================================
-  // VENDOR CARD CONTENT
-  // ==========================================================
+  Widget _detailRow(
+    IconData icon,
+    String text, {
+    bool isPrice = false,
+  }) {
+    return Row(
+      children: [
+        Icon(
+          icon,
+          size: 17,
+          color: AppTheme.primary,
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: isPrice ? 12 : 11.5,
+              fontWeight: isPrice
+                  ? FontWeight.w800
+                  : FontWeight.w600,
+              color: isPrice
+                  ? AppTheme.primary
+                  : AppTheme.textBody,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ========================================================
+  // CARD CONTENT
+  // ========================================================
 
   @override
   Widget build(BuildContext context) {
-    final resolvedUrl = LocalDataService.resolveImageUrl(
-      vendor.imageUrl,
-    );
-
-    final description = (vendor.description ?? '').trim().isNotEmpty
-        ? vendor.description!
-        : 'Local event supplier listed in the Caraga directory.';
-
     return Container(
       decoration: AppTheme.premiumCard(
         color: AppTheme.surface,
@@ -1070,81 +1364,104 @@ class _VendorCard extends StatelessWidget {
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius:
+            BorderRadius.circular(20),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            crossAxisAlignment:
+                CrossAxisAlignment.stretch,
             children: [
-              _buildVendorPhoto(context, resolvedUrl),
-
+              _buildPhoto(context),
               const Divider(
                 height: 1,
                 thickness: 1,
                 color: AppTheme.borderLight,
               ),
-
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.all(14),
+                  padding:
+                      const EdgeInsets.all(14),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment:
+                        CrossAxisAlignment.start,
                     children: [
-                      // Category and directory listing badge.
                       Wrap(
                         spacing: 8,
                         runSpacing: 5,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+                        crossAxisAlignment:
+                            WrapCrossAlignment.center,
                         children: [
                           Text(
-                            categoryLabel,
+                            data.typeLabel,
                             maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                            overflow:
+                                TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: accentColor,
+                              fontWeight:
+                                  FontWeight.w800,
+                              color:
+                                  data.accentColor,
                             ),
                           ),
                           _buildListingBadge(),
                         ],
                       ),
-
                       const SizedBox(height: 8),
-
                       Text(
-                        vendor.businessName,
+                        data.name,
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        overflow:
+                            TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: AppTheme.textDark,
+                          fontWeight:
+                              FontWeight.w800,
+                          color:
+                              AppTheme.textDark,
                           height: 1.25,
                         ),
                       ),
-
                       const SizedBox(height: 5),
-
                       Text(
-                        description,
+                        data.description,
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        overflow:
+                            TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 12,
                           height: 1.4,
-                          color: AppTheme.textMuted,
+                          color:
+                              AppTheme.textMuted,
                         ),
                       ),
 
-                      const Spacer(),
+                      if (data.capacity != null) ...[
+                        const SizedBox(height: 10),
+                        _detailRow(
+                          Icons.groups_outlined,
+                          data.capacity!,
+                        ),
+                      ],
 
+                      if ((data.priceRange ?? '')
+                          .trim()
+                          .isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        _detailRow(
+                          Icons.payments_outlined,
+                          data.priceRange!,
+                          isPrice: true,
+                        ),
+                      ],
+
+                      const Spacer(),
                       const Divider(
                         height: 12,
                         color: AppTheme.borderLight,
                       ),
-
                       Row(
                         children: [
                           const Icon(
@@ -1155,21 +1472,28 @@ class _VendorCard extends StatelessWidget {
                           const SizedBox(width: 5),
                           Expanded(
                             child: Text(
-                              '${vendor.city}, ${vendor.province}',
+                              data.location,
                               maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              overflow:
+                                  TextOverflow.ellipsis,
+                              style:
+                                  const TextStyle(
                                 fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: AppTheme.textBody,
+                                fontWeight:
+                                    FontWeight.w600,
+                                color:
+                                    AppTheme.textBody,
                               ),
                             ),
                           ),
                           const SizedBox(width: 6),
                           Container(
-                            padding: const EdgeInsets.all(7),
-                            decoration: const BoxDecoration(
-                              color: AppTheme.primaryLight,
+                            padding:
+                                const EdgeInsets.all(7),
+                            decoration:
+                                const BoxDecoration(
+                              color:
+                                  AppTheme.primaryLight,
                               shape: BoxShape.circle,
                             ),
                             child: const Icon(
@@ -1192,24 +1516,31 @@ class _VendorCard extends StatelessWidget {
   }
 }
 
-// ============================================================
-// LIST YOUR BUSINESS DIALOG
-// ORIGINAL BUSINESS SUBMISSION LOGIC RETAINED
-// ============================================================
+// ==========================================================
+// SHARED OWNER SUBMISSION DIALOG
+//
+// Vendor Owner: vendor submissions only.
+// Venue Owner: venue submissions only.
+// Customer and Admin: no ordinary submissions.
+// ==========================================================
 
-class _ListBusinessDialog extends StatefulWidget {
+class ListingSubmissionDialog extends StatefulWidget {
   final LocalDataService service;
+  final bool isVenue;
 
-  const _ListBusinessDialog({
+  const ListingSubmissionDialog({
+    super.key,
     required this.service,
+    required this.isVenue,
   });
 
   @override
-  State<_ListBusinessDialog> createState() =>
-      _ListBusinessDialogState();
+  State<ListingSubmissionDialog> createState() =>
+      _ListingSubmissionDialogState();
 }
 
-class _ListBusinessDialogState extends State<_ListBusinessDialog> {
+class _ListingSubmissionDialogState
+    extends State<ListingSubmissionDialog> {
   final _formKey = GlobalKey<FormState>();
 
   final _nameCtrl = TextEditingController();
@@ -1219,9 +1550,14 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
   final _phoneCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
 
+  final _addressCtrl = TextEditingController();
+  final _capacityCtrl = TextEditingController();
+  final _priceCtrl = TextEditingController();
+
   final _imagePicker = ImagePicker();
 
   String _category = 'PHOTOGRAPHY';
+  String _venueType = 'Function Hall';
   String _city = 'Butuan City';
 
   LatLng? _pinnedLocation;
@@ -1234,9 +1570,45 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
 
   String? _error;
 
-  // ==========================================================
+  late final String? _sessionToken;
+  late final String _sessionUrl;
+
+  bool get _busy =>
+      _submitting || _pickingImage;
+
+  bool get _isVenue => widget.isVenue;
+
+  String get _entityType =>
+      _isVenue ? 'venue' : 'vendor';
+
+  String get _title =>
+      _isVenue
+          ? 'List Your Venue'
+          : 'List Your Business';
+
+  // ========================================================
+  // ROLE AND SESSION VALIDATION
+  // ========================================================
+
+  bool get _hasPermission =>
+      (_isVenue
+          ? AuthService.canAddVenue
+          : AuthService.canAddVendor) &&
+      _sessionToken != null &&
+      AuthService.token == _sessionToken &&
+      AuthService.baseUrl == _sessionUrl;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _sessionToken = AuthService.token;
+    _sessionUrl = AuthService.baseUrl;
+  }
+
+  // ========================================================
   // CARAGA CITIES AND PROVINCES
-  // ==========================================================
+  // ========================================================
 
   static const Map<String, String> _cityProvinces = {
     'Butuan City': 'Agusan del Norte',
@@ -1256,67 +1628,59 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
     'Tandag City': LatLng(9.0786, 126.1986),
   };
 
-  // ==========================================================
-  // BUSINESS CATEGORIES
-  // ==========================================================
+  // ========================================================
+  // VENDOR CATEGORIES
+  // ========================================================
 
-  static const List<Map<String, String>> _categories = [
-    {
-      'value': 'PHOTOGRAPHY',
-      'label': 'Photography & Video',
-    },
-    {
-      'value': 'DECOR_AND_FLORIST',
-      'label': 'Decor & Florist',
-    },
-    {
-      'value': 'SOUND_AND_LIGHTS',
-      'label': 'Sound & Lights',
-    },
-    {
-      'value': 'CATERING',
-      'label': 'Catering Services',
-    },
-    {
-      'value': 'CAKES_AND_PASTRIES',
-      'label': 'Cakes & Pastries',
-    },
-    {
-      'value': 'BEVERAGE',
-      'label': 'Beverage / Coffee Cart',
-    },
-    {
-      'value': 'LOCAL_EATERY',
-      'label': 'Local Eatery',
-    },
-    {
-      'value': 'PIZZERIA',
-      'label': 'Pizzeria',
-    },
-    {
-      'value': 'FOOD_AND_BEVERAGE',
-      'label': 'Food & Beverage',
-    },
-    {
-      'value': 'OTHERS',
-      'label': 'Others (Specify)',
-    },
+  static const Map<String, String> _categories = {
+    'PHOTOGRAPHY': 'Photography & Video',
+    'DECOR_AND_FLORIST': 'Decor & Florist',
+    'SOUND_AND_LIGHTS': 'Sound & Lights',
+    'CATERING': 'Catering Services',
+    'CAKES_AND_PASTRIES': 'Cakes & Pastries',
+    'BEVERAGE': 'Beverage / Coffee Cart',
+    'LOCAL_EATERY': 'Local Eatery',
+    'PIZZERIA': 'Pizzeria',
+    'FOOD_AND_BEVERAGE': 'Food & Beverage',
+    'OTHERS': 'Others (Specify)',
+  };
+
+  // ========================================================
+  // VENUE TYPES
+  // ========================================================
+
+  static const List<String> _venueTypes = [
+    'Function Hall',
+    'Resort & Pool',
+    'Garden Venue',
+    'Hotel Ballroom',
+    'Convention Center',
+    'Beachfront Venue',
+    'Private Events Place',
   ];
 
   @override
   void dispose() {
-    _nameCtrl.dispose();
-    _customCategoryCtrl.dispose();
-    _specCtrl.dispose();
-    _descCtrl.dispose();
-    _phoneCtrl.dispose();
-    _emailCtrl.dispose();
+    for (final controller in [
+      _nameCtrl,
+      _customCategoryCtrl,
+      _specCtrl,
+      _descCtrl,
+      _phoneCtrl,
+      _emailCtrl,
+      _addressCtrl,
+      _capacityCtrl,
+      _priceCtrl,
+    ]) {
+      controller.dispose();
+    }
+
     super.dispose();
   }
 
-  // ==========================================================
+  // ========================================================
   // CUSTOM CATEGORY
-  // ==========================================================
+  // ========================================================
 
   String _resolveCategoryValue() {
     if (_category != 'OTHERS') {
@@ -1326,8 +1690,14 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
     final cleaned = _customCategoryCtrl.text
         .trim()
         .toUpperCase()
-        .replaceAll(RegExp(r'[^A-Z0-9]+'), '_')
-        .replaceAll(RegExp(r'^_+|_+$'), '');
+        .replaceAll(
+          RegExp(r'[^A-Z0-9]+'),
+          '_',
+        )
+        .replaceAll(
+          RegExp(r'^_+|_+$'),
+          '',
+        );
 
     if (cleaned.isEmpty) {
       return 'OTHER_SERVICES';
@@ -1338,12 +1708,12 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
         : cleaned;
   }
 
-  // ==========================================================
+  // ========================================================
   // PHOTO PICKER
-  // ==========================================================
+  // ========================================================
 
   Future<void> _pickImage() async {
-    if (_submitting || _pickingImage) return;
+    if (_busy || !_hasPermission) return;
 
     setState(() {
       _pickingImage = true;
@@ -1362,6 +1732,12 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
       final bytes = await picked.readAsBytes();
 
       if (!mounted) return;
+
+      if (!_hasPermission) {
+        throw Exception(
+          'Account session changed.',
+        );
+      }
 
       setState(() {
         _pickedImageBytes = bytes;
@@ -1382,18 +1758,23 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
     }
   }
 
-  // ==========================================================
-  // LOCATION PICKER
-  // ==========================================================
+  // ========================================================
+  // EXACT LOCATION PICKER
+  // ========================================================
 
   Future<void> _pickLocationOnMap() async {
-    if (_submitting || _pickingImage) return;
+    if (_busy || !_hasPermission) return;
 
     final startPoint =
         _pinnedLocation ??
-        (_cityCenters[_city] ?? const LatLng(8.9475, 125.5406));
+        (_cityCenters[_city] ??
+            const LatLng(
+              8.9475,
+              125.5406,
+            ));
 
-    final picked = await Navigator.of(context).push<LatLng>(
+    final picked =
+        await Navigator.of(context).push<LatLng>(
       MaterialPageRoute(
         builder: (_) => LocationPickerScreen(
           initialPoint: startPoint,
@@ -1402,19 +1783,33 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
       ),
     );
 
-    if (picked != null && mounted) {
+    if (picked != null &&
+        mounted &&
+        _hasPermission) {
       setState(() {
         _pinnedLocation = picked;
       });
     }
   }
 
-  // ==========================================================
-  // ORIGINAL ADMIN APPROVAL SUBMISSION
-  // ==========================================================
+  // ========================================================
+  // SUBMIT FOR ADMIN APPROVAL
+  // ========================================================
 
   Future<void> _submit() async {
-    if (_submitting || _pickingImage) return;
+    if (_busy) return;
+
+    // RBAC: Check role before image upload.
+
+    if (!_hasPermission) {
+      setState(() {
+        _error = _isVenue
+            ? 'Venue Owner access required.'
+            : 'Vendor Owner access required.';
+      });
+
+      return;
+    }
 
     if (_formKey.currentState?.validate() != true) {
       return;
@@ -1430,30 +1825,86 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
     try {
       String? uploadedImageUrl;
 
+      // Existing image upload API.
+
       if (_pickedImageBytes != null) {
-        uploadedImageUrl = await widget.service.uploadImage(
+        uploadedImageUrl =
+            await widget.service.uploadImage(
           bytes: _pickedImageBytes!,
-          filename: _pickedImageName ?? 'vendor.jpg',
-          entityType: 'vendor',
+          filename: _pickedImageName ??
+              '$_entityType.jpg',
+          entityType: _entityType,
         );
       }
 
-      // Existing backend vendor creation API.
-      await widget.service.createVendor(
-        businessName: _nameCtrl.text.trim(),
-        category: _resolveCategoryValue(),
-        city: _city,
-        province: _cityProvinces[_city] ?? 'Agusan del Norte',
-        latitude: _pinnedLocation?.latitude,
-        longitude: _pinnedLocation?.longitude,
-        specialization: _specCtrl.text.trim(),
-        description: _descCtrl.text.trim(),
-        contactNumber: _phoneCtrl.text.trim(),
-        contactEmail: _emailCtrl.text.trim(),
-        imageUrl: uploadedImageUrl,
-      );
+      if (!mounted) return;
+
+      // RBAC: Check again after asynchronous upload.
+      // Prevent submissions using a changed session.
+
+      if (!_hasPermission) {
+        throw Exception(
+          'Account session changed. '
+          'Please reopen the form.',
+        );
+      }
+
+      final province =
+          _cityProvinces[_city] ??
+          'Agusan del Norte';
+
+      // ====================================================
+      // VENUE OWNER SUBMISSION
+      // ====================================================
+
+      if (_isVenue) {
+        final capacity =
+            int.tryParse(
+              _capacityCtrl.text.trim(),
+            ) ??
+            50;
+
+        await widget.service.createVenue(
+          name: _nameCtrl.text.trim(),
+          city: _city,
+          province: province,
+          address: _addressCtrl.text.trim(),
+          capacity: capacity,
+          priceRange: _priceCtrl.text.trim(),
+          venueTypes: [_venueType],
+          description: _descCtrl.text.trim(),
+          contactNumber: _phoneCtrl.text.trim(),
+          imageUrl: uploadedImageUrl,
+          latitude: _pinnedLocation?.latitude,
+          longitude: _pinnedLocation?.longitude,
+        );
+      }
+
+      // ====================================================
+      // VENDOR OWNER SUBMISSION
+      // ====================================================
+
+      else {
+        await widget.service.createVendor(
+          businessName: _nameCtrl.text.trim(),
+          category: _resolveCategoryValue(),
+          city: _city,
+          province: province,
+          latitude: _pinnedLocation?.latitude,
+          longitude: _pinnedLocation?.longitude,
+          specialization: _specCtrl.text.trim(),
+          description: _descCtrl.text.trim(),
+          contactNumber: _phoneCtrl.text.trim(),
+          contactEmail: _emailCtrl.text.trim(),
+          imageUrl: uploadedImageUrl,
+        );
+      }
 
       if (mounted) {
+        setState(() {
+          _submitting = false;
+        });
+
         Navigator.of(context).pop(true);
       }
     } catch (e) {
@@ -1461,14 +1912,17 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
 
       setState(() {
         _submitting = false;
-        _error = e.toString().replaceFirst('Exception: ', '');
+        _error = e.toString().replaceFirst(
+          'Exception: ',
+          '',
+        );
       });
     }
   }
 
-  // ==========================================================
+  // ========================================================
   // INPUT DECORATION
-  // ==========================================================
+  // ========================================================
 
   InputDecoration _fieldDecoration({
     required String label,
@@ -1497,19 +1951,26 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
             ),
       filled: true,
       fillColor: AppTheme.surfaceSoft,
-      contentPadding: const EdgeInsets.symmetric(
+      contentPadding:
+          const EdgeInsets.symmetric(
         horizontal: 14,
         vertical: 14,
       ),
       border: const OutlineInputBorder(
         borderRadius: AppTheme.mediumRadius,
-        borderSide: BorderSide(color: AppTheme.border),
+        borderSide: BorderSide(
+          color: AppTheme.border,
+        ),
       ),
-      enabledBorder: const OutlineInputBorder(
+      enabledBorder:
+          const OutlineInputBorder(
         borderRadius: AppTheme.mediumRadius,
-        borderSide: BorderSide(color: AppTheme.border),
+        borderSide: BorderSide(
+          color: AppTheme.border,
+        ),
       ),
-      focusedBorder: const OutlineInputBorder(
+      focusedBorder:
+          const OutlineInputBorder(
         borderRadius: AppTheme.mediumRadius,
         borderSide: BorderSide(
           color: AppTheme.primary,
@@ -1518,14 +1979,52 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
       ),
       errorBorder: const OutlineInputBorder(
         borderRadius: AppTheme.mediumRadius,
-        borderSide: BorderSide(color: AppTheme.danger),
+        borderSide: BorderSide(
+          color: AppTheme.danger,
+        ),
       ),
     );
   }
 
-  Widget _sectionLabel(String label, IconData icon) {
+  // ========================================================
+  // REUSABLE TEXT FIELD
+  // ========================================================
+
+  Widget _field({
+    required TextEditingController controller,
+    required String label,
+    String? hint,
+    IconData? icon,
+    int maxLines = 1,
+    TextInputType? keyboardType,
+    String? Function(String?)? validator,
+  }) {
+    return TextFormField(
+      controller: controller,
+      enabled: !_busy && _hasPermission,
+      maxLines: maxLines,
+      keyboardType: keyboardType,
+      decoration: _fieldDecoration(
+        label: label,
+        hint: hint,
+        icon: icon,
+      ),
+      validator: validator,
+    );
+  }
+
+  // ========================================================
+  // SECTION LABEL
+  // ========================================================
+
+  Widget _sectionLabel(
+    String label,
+    IconData icon,
+  ) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(
+        bottom: 10,
+      ),
       child: Row(
         children: [
           Icon(
@@ -1538,10 +2037,10 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
             child: Text(
               label,
               style: const TextStyle(
-                color: AppTheme.primary,
-                fontSize: 11,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w800,
-                letterSpacing: 0.7,
+                letterSpacing: 0.8,
+                color: AppTheme.primary,
               ),
             ),
           ),
@@ -1550,96 +2049,143 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
     );
   }
 
-  // ==========================================================
-  // PHOTO UPLOAD PREVIEW
-  // ==========================================================
+  // ========================================================
+  // DROPDOWN FIELD
+  // ========================================================
+
+  Widget _dropdown({
+    required String value,
+    required String label,
+    required Map<String, String> items,
+    required ValueChanged<String> onChanged,
+    IconData? icon,
+    String? helper,
+  }) {
+    return DropdownButtonFormField<String>(
+      initialValue: value,
+      isExpanded: true,
+      dropdownColor: AppTheme.surface,
+      borderRadius: AppTheme.mediumRadius,
+      decoration: _fieldDecoration(
+        label: label,
+        icon: icon,
+        helper: helper,
+      ),
+      items: items.entries.map((entry) {
+        return DropdownMenuItem<String>(
+          value: entry.key,
+          child: Text(
+            entry.value,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+            ),
+          ),
+        );
+      }).toList(),
+      onChanged: _busy || !_hasPermission
+          ? null
+          : (newValue) {
+              if (newValue != null) {
+                setState(() {
+                  onChanged(newValue);
+                });
+              }
+            },
+    );
+  }
+
+  // ========================================================
+  // IMAGE PICKER INTERFACE
+  // ========================================================
 
   Widget _buildPhotoPicker() {
     if (_pickedImageBytes != null) {
       return Container(
         decoration: BoxDecoration(
-          color: AppTheme.surfaceContainerLow,
+          color: AppTheme.surfaceSoft,
           borderRadius: AppTheme.mediumRadius,
-          border: Border.all(color: AppTheme.border),
+          border: Border.all(
+            color: AppTheme.border,
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment:
+              CrossAxisAlignment.stretch,
           children: [
-            Container(
-              width: double.infinity,
-              height: 220,
-              color: AppTheme.surfaceContainer,
+            AspectRatio(
+              aspectRatio: 3 / 2,
               child: Image.memory(
                 _pickedImageBytes!,
-                width: double.infinity,
-                height: 220,
-                fit: BoxFit.contain,
-                alignment: Alignment.center,
+                fit: BoxFit.cover,
                 errorBuilder: (_, _, _) {
                   return const Center(
-                    child: Text('Photo preview unavailable'),
+                    child: Text(
+                      'Unable to preview photo',
+                    ),
                   );
                 },
               ),
             ),
-
             Padding(
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.all(12),
               child: Column(
+                crossAxisAlignment:
+                    CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.image_outlined,
-                        size: 17,
-                        color: AppTheme.primary,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          _pickedImageName ?? 'Business photo',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: AppTheme.textBody,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
-                    ],
+                  Text(
+                    _pickedImageName ??
+                        'Selected photo',
+                    maxLines: 1,
+                    overflow:
+                        TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.textMuted,
+                    ),
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 8),
                   Wrap(
-                    alignment: WrapAlignment.center,
                     spacing: 8,
+                    runSpacing: 6,
                     children: [
-                      TextButton.icon(
-                        onPressed: _submitting || _pickingImage
+                      OutlinedButton.icon(
+                        onPressed: _busy ||
+                                !_hasPermission
                             ? null
                             : _pickImage,
                         icon: const Icon(
-                          Icons.edit_outlined,
-                          size: 16,
+                          Icons.photo_library_outlined,
+                          size: 17,
                         ),
-                        label: const Text('Change photo'),
+                        label: const Text(
+                          'Change photo',
+                        ),
                       ),
                       TextButton.icon(
-                        onPressed: _submitting || _pickingImage
+                        onPressed: _busy ||
+                                !_hasPermission
                             ? null
                             : () {
                                 setState(() {
-                                  _pickedImageBytes = null;
-                                  _pickedImageName = null;
+                                  _pickedImageBytes =
+                                      null;
+
+                                  _pickedImageName =
+                                      null;
                                 });
                               },
                         icon: const Icon(
                           Icons.delete_outline,
-                          size: 16,
+                          size: 17,
+                          color: AppTheme.danger,
                         ),
-                        label: const Text('Remove'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: AppTheme.danger,
+                        label: const Text(
+                          'Remove',
+                          style: TextStyle(
+                            color: AppTheme.danger,
+                          ),
                         ),
                       ),
                     ],
@@ -1653,17 +2199,20 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
     }
 
     return Material(
-      color: AppTheme.surfaceContainerLow,
+      color: AppTheme.surfaceSoft,
       borderRadius: AppTheme.mediumRadius,
       child: InkWell(
-        onTap: _submitting || _pickingImage ? null : _pickImage,
+        onTap: _busy || !_hasPermission
+            ? null
+            : _pickImage,
         borderRadius: AppTheme.mediumRadius,
         child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
             borderRadius: AppTheme.mediumRadius,
-            border: Border.all(color: AppTheme.border),
+            border: Border.all(
+              color: AppTheme.border,
+            ),
           ),
           child: Column(
             children: [
@@ -1675,20 +2224,21 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
                 const Icon(
                   Icons.add_photo_alternate_outlined,
                   color: AppTheme.primary,
-                  size: 32,
+                  size: 36,
                 ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               const Text(
-                'Add business photo',
+                'Upload a photo',
                 style: TextStyle(
                   fontSize: 13,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w700,
                   color: AppTheme.primary,
                 ),
               ),
               const SizedBox(height: 5),
               const Text(
-                'Optional — select a photo from your gallery',
+                'Select a business or venue photo '
+                'from your gallery (optional).',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 11,
@@ -1702,33 +2252,39 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
     );
   }
 
-  // ==========================================================
+  // ========================================================
   // ADMIN APPROVAL NOTICE
-  // Approval is for directory publication.
-  // ==========================================================
+  // ========================================================
 
   Widget _buildApprovalNotice() {
     return Container(
       padding: const EdgeInsets.all(12),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: AppTheme.primaryLight,
         borderRadius: AppTheme.mediumRadius,
+        border: Border.all(
+          color: AppTheme.primary.withValues(
+            alpha: 0.18,
+          ),
+        ),
       ),
       child: const Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment:
+            CrossAxisAlignment.start,
         children: [
           Icon(
-            Icons.pending_actions_rounded,
+            Icons.admin_panel_settings_outlined,
             color: AppTheme.primary,
-            size: 20,
+            size: 23,
           ),
-          SizedBox(width: 9),
+          SizedBox(width: 10),
           Expanded(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment:
+                  CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Admin approval required',
+                  'Administrator approval required',
                   style: TextStyle(
                     color: AppTheme.primary,
                     fontSize: 12,
@@ -1737,12 +2293,14 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
                 ),
                 SizedBox(height: 5),
                 Text(
-                  'Your business will appear in the directory '
-                  'and map after it has been approved by the '
-                  'administrator.',
+                  'Your submission will remain pending '
+                  'until reviewed by an administrator. '
+                  'Approved listings will appear in '
+                  'the directory and map. Track its '
+                  'status in My Listings.',
                   style: TextStyle(
                     color: AppTheme.textBody,
-                    fontSize: 11,
+                    fontSize: 11.5,
                     height: 1.5,
                   ),
                 ),
@@ -1754,60 +2312,242 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
     );
   }
 
-  // ==========================================================
-  // BUSINESS SUBMISSION FORM
-  // ==========================================================
+  // ========================================================
+  // CAPACITY AND PRICE FIELDS
+  // ========================================================
+
+  Widget _buildCapacityAndPriceFields() {
+    final capacityField = _field(
+      controller: _capacityCtrl,
+      label: 'Capacity (pax)',
+      hint: 'e.g. 150',
+      keyboardType: TextInputType.number,
+      validator: (value) {
+        final text = (value ?? '').trim();
+
+        if (text.isEmpty) return null;
+
+        final number = int.tryParse(text);
+
+        if (number == null || number < 1) {
+          return 'Enter a valid capacity';
+        }
+
+        return null;
+      },
+    );
+
+    final priceField = _field(
+      controller: _priceCtrl,
+      label: 'Price Range',
+      hint: 'e.g. ₱5,000 - ₱12,000',
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 400) {
+          return Column(
+            children: [
+              capacityField,
+              const SizedBox(height: 12),
+              priceField,
+            ],
+          );
+        }
+
+        return Row(
+          crossAxisAlignment:
+              CrossAxisAlignment.start,
+          children: [
+            Expanded(child: capacityField),
+            const SizedBox(width: 12),
+            Expanded(child: priceField),
+          ],
+        );
+      },
+    );
+  }
+
+  // ========================================================
+  // LOCATION FORM
+  // ========================================================
+
+  Widget _buildLocationFields() {
+    final province =
+        _cityProvinces[_city] ??
+        'Agusan del Norte';
+
+    return Column(
+      crossAxisAlignment:
+          CrossAxisAlignment.stretch,
+      children: [
+        _sectionLabel(
+          _isVenue
+              ? 'VENUE LOCATION'
+              : 'BUSINESS LOCATION',
+          Icons.location_on_outlined,
+        ),
+        _dropdown(
+          value: _city,
+          label: 'Caraga City / Municipality *',
+          helper: 'Province: $province',
+          icon: Icons.location_city_outlined,
+          items: {
+            for (final city
+                in _cityProvinces.keys)
+              city: city,
+          },
+          onChanged: (value) {
+            if (_city != value) {
+              _pinnedLocation = null;
+            }
+
+            _city = value;
+          },
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: _busy || !_hasPermission
+              ? null
+              : _pickLocationOnMap,
+          icon: Icon(
+            _pinnedLocation == null
+                ? Icons.add_location_alt_outlined
+                : Icons.check_circle_rounded,
+            color: _pinnedLocation == null
+                ? AppTheme.primary
+                : AppTheme.success,
+          ),
+          label: Text(
+            _pinnedLocation == null
+                ? 'Pin Exact Location on Map (Optional)'
+                : 'Location pinned — Tap to change',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 12,
+            ),
+          ),
+        ),
+        if (_pinnedLocation != null) ...[
+          const SizedBox(height: 7),
+          Text(
+            'Latitude: '
+            '${_pinnedLocation!.latitude.toStringAsFixed(4)}'
+            ' • Longitude: '
+            '${_pinnedLocation!.longitude.toStringAsFixed(4)}',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 10.5,
+              color: AppTheme.success,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+        if (_isVenue) ...[
+          const SizedBox(height: 12),
+          _field(
+            controller: _addressCtrl,
+            label: 'Street / Barangay Address',
+            hint: 'e.g. Brgy. Libertad, Butuan City',
+            icon: Icons.location_on_outlined,
+          ),
+        ],
+      ],
+    );
+  }
+
+  // ========================================================
+  // UNAUTHORIZED ACCESS
+  // ========================================================
+
+  Widget _buildAccessDenied() {
+    return AlertDialog(
+      title: const Text(
+        'Access Restricted',
+      ),
+      content: Text(
+        _isVenue
+            ? 'Only Venue Owner accounts '
+                'can submit event venues.'
+            : 'Only Vendor Owner accounts '
+                'can submit vendor businesses.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.of(context).pop(false);
+          },
+          child: const Text('Close'),
+        ),
+      ],
+    );
+  }
+
+  // ========================================================
+  // SUBMISSION FORM
+  // ========================================================
 
   @override
   Widget build(BuildContext context) {
-    final province = _cityProvinces[_city] ?? 'Agusan del Norte';
-    final busy = _submitting || _pickingImage;
+    // RBAC: Protect direct dialog access.
+
+    if (!_hasPermission && !_busy) {
+      return _buildAccessDenied();
+    }
 
     return PopScope(
-      canPop: !busy,
+      canPop: !_busy,
       child: AlertDialog(
         backgroundColor: AppTheme.surface,
         surfaceTintColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(
+        insetPadding:
+            const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 24,
         ),
         shape: const RoundedRectangleBorder(
           borderRadius: AppTheme.extraLargeRadius,
         ),
-
         title: Row(
           children: [
             Container(
-              padding: const EdgeInsets.all(11),
+              padding:
+                  const EdgeInsets.all(11),
               decoration: const BoxDecoration(
-                gradient: AppTheme.primaryGradient,
-                borderRadius: AppTheme.mediumRadius,
+                gradient:
+                    AppTheme.primaryGradient,
+                borderRadius:
+                    AppTheme.mediumRadius,
               ),
-              child: const Icon(
-                Icons.add_business_rounded,
+              child: Icon(
+                _isVenue
+                    ? Icons.add_location_alt_rounded
+                    : Icons.add_business_rounded,
                 color: Colors.white,
                 size: 24,
               ),
             ),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment:
+                    CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'GROW YOUR BUSINESS',
-                    style: TextStyle(
+                    _isVenue
+                        ? 'SHOWCASE YOUR EVENT SPACE'
+                        : 'GROW YOUR BUSINESS',
+                    style: const TextStyle(
                       color: AppTheme.accent,
                       fontSize: 9,
                       fontWeight: FontWeight.w800,
                       letterSpacing: 1,
                     ),
                   ),
-                  SizedBox(height: 5),
+                  const SizedBox(height: 5),
                   Text(
-                    'List Your Business',
-                    style: TextStyle(
+                    _title,
+                    style: const TextStyle(
                       fontSize: 19,
                       color: AppTheme.textDark,
                       fontWeight: FontWeight.w800,
@@ -1823,18 +2563,24 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
           width: 490,
           child: SingleChildScrollView(
             child: AbsorbPointer(
-              absorbing: busy,
+              absorbing: _busy,
               child: Form(
                 key: _formKey,
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize:
+                      MainAxisSize.min,
+                  crossAxisAlignment:
+                      CrossAxisAlignment.stretch,
                   children: [
-                    const Text(
-                      'Help Caraga event organizers '
-                      'discover your local services '
-                      'through the directory and map.',
-                      style: TextStyle(
+                    Text(
+                      _isVenue
+                          ? 'Help Caraga event organizers '
+                              'discover your event venue '
+                              'through the directory and map.'
+                          : 'Help Caraga event organizers '
+                              'discover your local services '
+                              'through the directory and map.',
+                      style: const TextStyle(
                         color: AppTheme.textMuted,
                         fontSize: 12,
                         height: 1.5,
@@ -1847,9 +2593,14 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
 
                     const SizedBox(height: 20),
 
-                    // BUSINESS PHOTO
+                    // ================================
+                    // LISTING PHOTO
+                    // ================================
+
                     _sectionLabel(
-                      'BUSINESS PHOTO',
+                      _isVenue
+                          ? 'VENUE PHOTO'
+                          : 'BUSINESS PHOTO',
                       Icons.photo_outlined,
                     ),
 
@@ -1857,213 +2608,206 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
 
                     const SizedBox(height: 20),
 
-                    // BUSINESS INFORMATION
+                    // ================================
+                    // LISTING INFORMATION
+                    // ================================
+
                     _sectionLabel(
-                      'BUSINESS INFORMATION',
-                      Icons.storefront_outlined,
+                      _isVenue
+                          ? 'VENUE INFORMATION'
+                          : 'BUSINESS INFORMATION',
+                      _isVenue
+                          ? Icons.apartment_outlined
+                          : Icons.storefront_outlined,
                     ),
 
-                    TextFormField(
+                    _field(
                       controller: _nameCtrl,
-                      decoration: _fieldDecoration(
-                        label: 'Business Name *',
-                        hint: 'e.g. Butuan Lens & Moments',
-                        icon: Icons.business_outlined,
-                      ),
+                      label: _isVenue
+                          ? 'Venue Name *'
+                          : 'Business Name *',
+                      hint: _isVenue
+                          ? 'e.g. Balanghai Garden Pavilion'
+                          : 'e.g. Butuan Lens & Moments',
+                      icon: Icons.business_outlined,
                       validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return 'Please enter your business name';
+                        final text =
+                            (value ?? '').trim();
+
+                        if (text.length < 2) {
+                          return _isVenue
+                              ? 'Please enter your venue name'
+                              : 'Please enter your business name';
                         }
+
+                        if (text.length > 200) {
+                          return 'Name is too long';
+                        }
+
                         return null;
                       },
                     ),
 
                     const SizedBox(height: 12),
 
-                    // CATEGORY
-                    DropdownButtonFormField<String>(
-                      initialValue: _category,
-                      isExpanded: true,
-                      dropdownColor: AppTheme.surface,
-                      borderRadius: AppTheme.mediumRadius,
-                      decoration: _fieldDecoration(
+                    // ================================
+                    // VENUE TYPE
+                    // ================================
+
+                    if (_isVenue)
+                      _dropdown(
+                        value: _venueType,
+                        label: 'Venue Type *',
+                        icon: Icons.category_outlined,
+                        items: {
+                          for (final type
+                              in _venueTypes)
+                            type: type,
+                        },
+                        onChanged: (value) {
+                          _venueType = value;
+                        },
+                      )
+
+                    // ================================
+                    // VENDOR CATEGORY
+                    // ================================
+
+                    else ...[
+                      _dropdown(
+                        value: _category,
                         label: 'Category *',
                         icon: Icons.category_outlined,
+                        items: _categories,
+                        onChanged: (value) {
+                          _category = value;
+                        },
                       ),
-                      items: _categories.map((c) {
-                        return DropdownMenuItem<String>(
-                          value: c['value'],
-                          child: Text(
-                            c['label']!,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13),
-                          ),
-                        );
-                      }).toList(),
-                      onChanged: busy
-                          ? null
-                          : (value) {
-                              if (value != null) {
-                                setState(() => _category = value);
-                              }
-                            },
-                    ),
 
-                    // CUSTOM CATEGORY
-                    if (_category == 'OTHERS') ...[
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        controller: _customCategoryCtrl,
-                        decoration: _fieldDecoration(
-                          label: 'Specify Business Category *',
-                          hint: 'e.g. Makeup Artist, Host, Photobooth',
+                      if (_category == 'OTHERS') ...[
+                        const SizedBox(height: 12),
+                        _field(
+                          controller:
+                              _customCategoryCtrl,
+                          label:
+                              'Specify Business Category *',
+                          hint:
+                              'e.g. Makeup Artist, Host, Photobooth',
+                          validator: (value) {
+                            if (_category ==
+                                    'OTHERS' &&
+                                (value ?? '')
+                                    .trim()
+                                    .isEmpty) {
+                              return 'Please specify your business category';
+                            }
+
+                            return null;
+                          },
                         ),
+                      ],
+
+                      const SizedBox(height: 12),
+
+                      _field(
+                        controller: _specCtrl,
+                        label:
+                            'Specialization / Tagline',
+                        hint:
+                            'Wedding photography, balloon arch...',
+                        icon:
+                            Icons.auto_awesome_outlined,
                         validator: (value) {
-                          if (_category == 'OTHERS' &&
-                              (value == null || value.trim().isEmpty)) {
-                            return 'Please specify your business category';
+                          if ((value ?? '').length >
+                              120) {
+                            return 'Maximum 120 characters';
                           }
+
                           return null;
                         },
                       ),
                     ],
 
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 20),
 
-                    // SPECIALIZATION
-                    TextFormField(
-                      controller: _specCtrl,
-                      decoration: _fieldDecoration(
-                        label: 'Specialization / Tagline',
-                        hint: 'Wedding photography, balloon arch...',
-                        icon: Icons.auto_awesome_outlined,
-                      ),
-                    ),
+                    // ================================
+                    // LOCATION
+                    // ================================
+
+                    _buildLocationFields(),
 
                     const SizedBox(height: 20),
 
-                    // BUSINESS LOCATION
-                    _sectionLabel(
-                      'BUSINESS LOCATION',
-                      Icons.location_on_outlined,
-                    ),
+                    // ================================
+                    // VENUE CAPACITY AND PRICING
+                    // ================================
 
-                    DropdownButtonFormField<String>(
-                      initialValue: _city,
-                      isExpanded: true,
-                      dropdownColor: AppTheme.surface,
-                      borderRadius: AppTheme.mediumRadius,
-                      decoration: _fieldDecoration(
-                        label: 'Caraga City / Municipality *',
-                        helper: 'Province: $province',
-                        icon: Icons.location_city_outlined,
+                    if (_isVenue) ...[
+                      _sectionLabel(
+                        'CAPACITY & PRICING',
+                        Icons.payments_outlined,
                       ),
-                      items: _cityProvinces.keys.map((city) {
-                        return DropdownMenuItem<String>(
-                          value: city,
-                          child: Text(
-                            city,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13),
-                          ),
-                        );
-                      }).toList(),
-                      onChanged: busy
-                          ? null
-                          : (value) {
-                              if (value != null) {
-                                setState(() => _city = value);
-                              }
-                            },
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    // EXACT LOCATION PICKER
-                    OutlinedButton.icon(
-                      onPressed: busy ? null : _pickLocationOnMap,
-                      icon: Icon(
-                        _pinnedLocation == null
-                            ? Icons.add_location_alt_outlined
-                            : Icons.check_circle_rounded,
-                        color: _pinnedLocation == null
-                            ? AppTheme.primary
-                            : AppTheme.success,
-                      ),
-                      label: Text(
-                        _pinnedLocation == null
-                            ? 'Pin Exact Location on Map (Optional)'
-                            : 'Location pinned — Tap to change',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-
-                    if (_pinnedLocation != null) ...[
-                      const SizedBox(height: 7),
-                      Text(
-                        'Latitude: '
-                        '${_pinnedLocation!.latitude.toStringAsFixed(4)}'
-                        ' • Longitude: '
-                        '${_pinnedLocation!.longitude.toStringAsFixed(4)}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 10.5,
-                          color: AppTheme.success,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                      _buildCapacityAndPriceFields(),
+                      const SizedBox(height: 20),
                     ],
 
-                    const SizedBox(height: 20),
+                    // ================================
+                    // CONTACT INFORMATION
+                    // ================================
 
-                    // ABOUT AND CONTACT
                     _sectionLabel(
                       'ABOUT & CONTACT INFORMATION',
                       Icons.info_outline_rounded,
                     ),
 
-                    TextFormField(
+                    _field(
                       controller: _descCtrl,
                       maxLines: 3,
-                      decoration: _fieldDecoration(
-                        label: 'About Your Services',
-                        hint: 'Describe packages, rates, or coverage area...',
-                      ),
+                      label: _isVenue
+                          ? 'About Your Venue'
+                          : 'About Your Services',
+                      hint: _isVenue
+                          ? 'Describe amenities, parking, aircon, or inclusions...'
+                          : 'Describe packages, rates, or coverage area...',
                     ),
 
                     const SizedBox(height: 12),
 
-                    TextFormField(
+                    _field(
                       controller: _phoneCtrl,
-                      keyboardType: TextInputType.phone,
-                      decoration: _fieldDecoration(
-                        label: 'Contact Number',
-                        hint: '09XX XXX XXXX',
-                        icon: Icons.phone_outlined,
-                      ),
+                      label: 'Contact Number',
+                      hint: '09XX XXX XXXX',
+                      icon: Icons.phone_outlined,
+                      keyboardType:
+                          TextInputType.phone,
                     ),
 
-                    const SizedBox(height: 12),
-
-                    TextFormField(
-                      controller: _emailCtrl,
-                      keyboardType: TextInputType.emailAddress,
-                      decoration: _fieldDecoration(
+                    if (!_isVenue) ...[
+                      const SizedBox(height: 12),
+                      _field(
+                        controller: _emailCtrl,
                         label: 'Contact Email',
                         hint: 'business@email.com',
                         icon: Icons.email_outlined,
+                        keyboardType:
+                            TextInputType.emailAddress,
                       ),
-                    ),
+                    ],
 
+                    // ================================
                     // ERROR MESSAGE
+                    // ================================
+
                     if (_error != null) ...[
                       const SizedBox(height: 14),
                       Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: const BoxDecoration(
+                        padding:
+                            const EdgeInsets.all(12),
+                        decoration:
+                            const BoxDecoration(
                           color: AppTheme.dangerLight,
-                          borderRadius: AppTheme.smallRadius,
+                          borderRadius:
+                              AppTheme.smallRadius,
                         ),
                         child: Text(
                           _error!,
@@ -2076,18 +2820,25 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
                       ),
                     ],
 
-                    // SUBMISSION LOADING STATE
+                    // ================================
+                    // SUBMISSION LOADING
+                    // ================================
+
                     if (_submitting) ...[
                       const SizedBox(height: 16),
                       const LinearProgressIndicator(
                         color: AppTheme.primary,
-                        backgroundColor: AppTheme.primaryLight,
+                        backgroundColor:
+                            AppTheme.primaryLight,
                       ),
                       const SizedBox(height: 8),
-                      const Text(
-                        'Submitting your business...',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
+                      Text(
+                        _isVenue
+                            ? 'Submitting your venue...'
+                            : 'Submitting your business...',
+                        textAlign:
+                            TextAlign.center,
+                        style: const TextStyle(
                           fontSize: 11,
                           color: AppTheme.textMuted,
                         ),
@@ -2100,18 +2851,25 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
           ),
         ),
 
+        // ==================================================
+        // SUBMISSION ACTIONS
+        // ==================================================
+
         actions: [
           TextButton(
-            onPressed: busy
+            onPressed: _busy
                 ? null
                 : () {
                     Navigator.of(context).pop(false);
                   },
             child: const Text('Cancel'),
           ),
-
           ElevatedButton(
-            onPressed: busy ? null : _submit,
+            // RBAC: Disable unauthorized submissions.
+
+            onPressed: _busy || !_hasPermission
+                ? null
+                : _submit,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.primary,
               foregroundColor: Colors.white,
@@ -2120,12 +2878,15 @@ class _ListBusinessDialogState extends State<_ListBusinessDialog> {
                 ? const SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(
+                    child:
+                        CircularProgressIndicator(
                       strokeWidth: 2,
                       color: AppTheme.primary,
                     ),
                   )
-                : const Text('Submit for Approval'),
+                : const Text(
+                    'Submit for Approval',
+                  ),
           ),
         ],
       ),

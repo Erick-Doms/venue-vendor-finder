@@ -4,6 +4,7 @@ import 'package:venue_vendor_finder/core/theme/app_theme.dart';
 import 'package:venue_vendor_finder/core/widgets/sentiment_badge.dart';
 import 'package:venue_vendor_finder/data/models/review.dart';
 import 'package:venue_vendor_finder/data/services/review_service.dart';
+import 'package:venue_vendor_finder/data/services/auth_service.dart';
 
 import 'write_review_sheet.dart';
 
@@ -38,7 +39,7 @@ Color _sentimentColor(String sentiment) {
 
 // ============================================================
 // MAIN REVIEWS SECTION
-// Used by both Vendor and Venue Detail Screens.
+// Used by Vendor and Venue Detail Screens.
 // ============================================================
 
 class ReviewsSection extends StatefulWidget {
@@ -60,6 +61,16 @@ class _ReviewsSectionState extends State<ReviewsSection> {
   late Future<List<Review>> _future;
 
   bool _openingDialog = false;
+
+  // ==========================================================
+  // ROLE-BASED ACCESS CONTROL
+  //
+  // Only customers can write reviews.
+  // Owners, administrators and guests can read reviews.
+  // ==========================================================
+
+  bool get _canWriteReview =>
+      AuthService.canWriteReviews;
 
   @override
   void initState() {
@@ -100,14 +111,31 @@ class _ReviewsSectionState extends State<ReviewsSection> {
   }
 
   // ==========================================================
-  // NEW WRITE REVIEW BOTTOM SHEET
-  //
-  // Uses write_review_sheet.dart.
-  // Supports Bisaya, Tagalog, English and Mixed.
+  // CUSTOMER-ONLY REVIEW FORM
   // ==========================================================
 
   Future<void> _openWriteReviewDialog() async {
     if (_openingDialog) return;
+
+    // RBAC: Prevent unauthorized users from opening the form.
+    if (!_canWriteReview) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Only Customer accounts can submit ratings and reviews.',
+          ),
+          backgroundColor: AppTheme.danger,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+
+      return;
+    }
+
+    final sessionToken = AuthService.token;
+    final sessionUrl = AuthService.baseUrl;
+    final entityType = widget.entityType;
+    final entityId = widget.entityId;
 
     setState(() {
       _openingDialog = true;
@@ -116,13 +144,23 @@ class _ReviewsSectionState extends State<ReviewsSection> {
     try {
       final created = await showWriteReviewSheet(
         context,
-        entityType: widget.entityType,
-        entityId: widget.entityId,
+        entityType: entityType,
+        entityId: entityId,
       );
 
-      if (!mounted || created == null) return;
+      if (!mounted) return;
 
-      // Reload reviews after successful submission.
+      // Ignore results belonging to an old account or entity.
+      if (AuthService.token != sessionToken ||
+          AuthService.baseUrl != sessionUrl ||
+          !_canWriteReview ||
+          widget.entityType != entityType ||
+          widget.entityId != entityId) {
+        return;
+      }
+
+      if (created == null) return;
+
       _loadReviews();
 
       final prediction = _sentimentKey(
@@ -245,11 +283,11 @@ class _ReviewsSectionState extends State<ReviewsSection> {
 
             const SizedBox(width: 11),
 
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
+                  const Text(
                     'Community Feedback',
                     style: TextStyle(
                       fontSize: 15,
@@ -258,11 +296,13 @@ class _ReviewsSectionState extends State<ReviewsSection> {
                     ),
                   ),
 
-                  SizedBox(height: 4),
+                  const SizedBox(height: 4),
 
                   Text(
-                    'Share your experience with others.',
-                    style: TextStyle(
+                    _canWriteReview
+                        ? 'Share your experience with others.'
+                        : 'Explore community reviews and AI sentiment insights.',
+                    style: const TextStyle(
                       fontSize: 11.5,
                       height: 1.4,
                       color: AppTheme.textMuted,
@@ -285,39 +325,95 @@ class _ReviewsSectionState extends State<ReviewsSection> {
 
         const SizedBox(height: 14),
 
-        ElevatedButton.icon(
-          onPressed: _openingDialog
-              ? null
-              : _openWriteReviewDialog,
+        // RBAC: Customer-only Write Review button.
+        if (_canWriteReview)
+          ElevatedButton.icon(
+            onPressed: _openingDialog
+                ? null
+                : _openWriteReviewDialog,
+            icon: const Icon(
+              Icons.rate_review_rounded,
+              size: 19,
+            ),
+            label: const Text(
+              'Write a Review',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.primary,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              minimumSize: const Size(0, 46),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 12,
+              ),
+              shape: const RoundedRectangleBorder(
+                borderRadius: AppTheme.mediumRadius,
+              ),
+            ),
+          )
+        else
+          _buildReadOnlyNotice(),
+      ],
+    );
+  }
 
-          icon: const Icon(
-            Icons.rate_review_rounded,
+  // ==========================================================
+  // READ-ONLY REVIEW ACCESS NOTICE
+  // ==========================================================
+
+  Widget _buildReadOnlyNotice() {
+    final String message;
+
+    if (!AuthService.isLoggedIn) {
+      message =
+          'Sign in with a Customer account to submit a review.';
+    } else if (!AuthService.isProfileVerified) {
+      message =
+          'Account permissions are unavailable. '
+          'Please refresh your profile or sign in again.';
+    } else {
+      message =
+          'Your ${AuthService.roleDisplayName} account '
+          'has read-only access to community reviews.';
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceContainerLow,
+        borderRadius: AppTheme.mediumRadius,
+        border: Border.all(
+          color: AppTheme.border,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.info_outline_rounded,
+            color: AppTheme.primary,
             size: 19,
           ),
 
-          label: const Text(
-            'Write a Review',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
+          const SizedBox(width: 9),
 
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppTheme.primary,
-            foregroundColor: Colors.white,
-            elevation: 0,
-            minimumSize: const Size(0, 46),
-            padding: const EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: 12,
-            ),
-            shape: const RoundedRectangleBorder(
-              borderRadius: AppTheme.mediumRadius,
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                fontSize: 11.5,
+                height: 1.5,
+                color: AppTheme.textMuted,
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -463,31 +559,37 @@ class _ReviewsSectionState extends State<ReviewsSection> {
 
           const SizedBox(height: 7),
 
-          const Text(
-            'Be the first to share your experience '
-            'and help others discover local businesses.',
+          Text(
+            _canWriteReview
+                ? 'Be the first to share your experience '
+                    'and help others discover local businesses.'
+                : 'Customer feedback will appear here '
+                    'once reviews are submitted.',
             textAlign: TextAlign.center,
-            style: TextStyle(
+            style: const TextStyle(
               fontSize: 12,
               height: 1.5,
               color: AppTheme.textMuted,
             ),
           ),
 
-          const SizedBox(height: 16),
+          // RBAC: Hide the empty-state review button as well.
+          if (_canWriteReview) ...[
+            const SizedBox(height: 16),
 
-          OutlinedButton.icon(
-            onPressed: _openingDialog
-                ? null
-                : _openWriteReviewDialog,
-            icon: const Icon(
-              Icons.edit_note_rounded,
-              size: 19,
+            OutlinedButton.icon(
+              onPressed: _openingDialog
+                  ? null
+                  : _openWriteReviewDialog,
+              icon: const Icon(
+                Icons.edit_note_rounded,
+                size: 19,
+              ),
+              label: const Text(
+                'Write the First Review',
+              ),
             ),
-            label: const Text(
-              'Write the First Review',
-            ),
-          ),
+          ],
         ],
       ),
     );
@@ -588,6 +690,7 @@ class _ReviewsSectionState extends State<ReviewsSection> {
                   builder: (context, constraints) {
                     final width = constraints.maxWidth;
                     final isWide = width >= 270;
+
                     const gap = 14.0;
 
                     final itemWidth = isWide
@@ -719,10 +822,10 @@ class _ReviewsSectionState extends State<ReviewsSection> {
 
           const SizedBox(height: 16),
 
-          // TRANSPARENT REVIEW DATA INFORMATION
+          // REVIEW DATA TRANSPARENCY
           Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
+            decoration: const BoxDecoration(
               color: AppTheme.primaryLight,
               borderRadius: AppTheme.mediumRadius,
             ),
@@ -1065,9 +1168,6 @@ class _ReviewsSectionState extends State<ReviewsSection> {
 
 // ============================================================
 // PREMIUM INDIVIDUAL REVIEW CARD
-//
-// The old WriteReviewDialog has been removed.
-// The new form is handled by write_review_sheet.dart.
 // ============================================================
 
 class _ReviewTile extends StatelessWidget {
@@ -1094,7 +1194,6 @@ class _ReviewTile extends StatelessWidget {
         boxShadow: AppTheme.softShadow,
       ),
       clipBehavior: Clip.antiAlias,
-
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1217,9 +1316,7 @@ class _ReviewTile extends StatelessWidget {
 
                 const SizedBox(height: 11),
 
-                // AI PREDICTION AND LANGUAGE
-                // Mixed is automatically displayed when
-                // returned by the backend.
+                // AI PREDICTION AND REVIEW LANGUAGE
                 Wrap(
                   spacing: 7,
                   runSpacing: 8,
@@ -1257,7 +1354,7 @@ class _ReviewTile extends StatelessWidget {
                   ),
                 ],
 
-                // SYNTHETIC TESTING DATA LABEL
+                // SYNTHETIC REVIEW LABEL
                 if (review.isSynthetic) ...[
                   const SizedBox(height: 12),
 
@@ -1316,7 +1413,7 @@ class _ReviewTile extends StatelessWidget {
   }
 
   // ==========================================================
-  // ACTUAL AI PREDICTION CONFIDENCE
+  // AI PREDICTION CONFIDENCE
   // Confidence is not overall model accuracy.
   // ==========================================================
 
@@ -1390,7 +1487,7 @@ class _ReviewTile extends StatelessWidget {
   Widget _buildSyntheticNotice() {
     return Container(
       padding: const EdgeInsets.all(9),
-      decoration: BoxDecoration(
+      decoration: const BoxDecoration(
         color: AppTheme.goldLight,
         borderRadius: AppTheme.smallRadius,
       ),

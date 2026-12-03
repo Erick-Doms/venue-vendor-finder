@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -7,10 +7,14 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 # USER & AUTH SCHEMAS
 # ==========================================
 
+PublicRole = Literal["user", "vendor_owner", "venue_owner"]
+
+
 class UserCreate(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
     email: EmailStr
     password: str = Field(min_length=8, max_length=72)
+    role: PublicRole = "user"
 
 
 class LoginIn(BaseModel):
@@ -35,7 +39,7 @@ class Token(BaseModel):
 
 
 # ==========================================
-# VENDOR SCHEMAS (Adunay image_url!)
+# VENDOR SCHEMAS
 # ==========================================
 
 class VendorBase(BaseModel):
@@ -50,7 +54,7 @@ class VendorBase(BaseModel):
     contact_number: Optional[str] = None
     is_verified: bool = False
     is_active: bool = True
-    image_url: Optional[str] = None  # ✅ Gidugang para sa litrato (VDxxx.png)
+    image_url: Optional[str] = None
 
 
 class VendorCreate(VendorBase):
@@ -62,13 +66,14 @@ class VendorOut(VendorBase):
 
     vendor_id: str
     approval_status: str = "approved"
+    submitted_by_user_id: Optional[int] = None
     submitted_by_name: Optional[str] = None
     submitted_by_email: Optional[str] = None
     created_at: Optional[datetime] = None
 
 
 # ==========================================
-# VENUE SCHEMAS (Adunay image_url!)
+# VENUE SCHEMAS
 # ==========================================
 
 class VenueBase(BaseModel):
@@ -83,7 +88,7 @@ class VenueBase(BaseModel):
     capacity: int = 0
     price_range: Optional[str] = None
     venue_types: Optional[List[str]] = None
-    image_url: Optional[str] = None  # ✅ Para sa Venues (VNxxx.png)
+    image_url: Optional[str] = None
     is_active: bool = True
 
 
@@ -93,3 +98,10 @@ class VenueCreate(VenueBase):
 
 class VenueOut(VenueBase):
     model_config = ConfigDict(from_attributes=True)
+
+    venue_id: str
+    approval_status: str = "approved"
+    submitted_by_user_id: Optional[int] = None
+    submitted_by_name: Optional[str] = None
+    submitted_by_email: Optional[str] = None
+    created_at: Optional[datetime] = None
